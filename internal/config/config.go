@@ -10,6 +10,12 @@ import (
 	"strings"
 )
 
+// 与 sites 包的默认端口区间保持一致（这里不 import sites，避免包依赖方向反过来）。
+const (
+	sitesMinPort = 20000
+	sitesMaxPort = 29999
+)
+
 // Config 是 portal 的全部运行参数。
 type Config struct {
 	Listen       string // 例如 127.0.0.1:9000 —— 默认只绑回环
@@ -18,6 +24,8 @@ type Config struct {
 	PortalHost   string // intranet.example.com
 	PublicScheme string // https
 	LogLevel     string // debug | info | warn | error
+	PortMin      int    // 站点端口分配区间下界
+	PortMax      int    // 站点端口分配区间上界
 	Healthcheck  bool   // -healthcheck：自检后退出（给 distroless 的 HEALTHCHECK 用）
 	ShowVersion  bool
 	Version      string
@@ -32,6 +40,8 @@ func Load(args []string, version string) (*Config, error) {
 		PortalHost:   env("PORTAL_HOST", "intranet.example.com"),
 		PublicScheme: env("PUBLIC_SCHEME", "https"),
 		LogLevel:     env("LOG_LEVEL", "info"),
+		PortMin:      envInt("PORT_MIN", sitesMinPort),
+		PortMax:      envInt("PORT_MAX", sitesMaxPort),
 		Version:      version,
 	}
 
@@ -42,6 +52,8 @@ func Load(args []string, version string) (*Config, error) {
 	fs.StringVar(&c.PortalHost, "portal-host", c.PortalHost, "门户自身域名")
 	fs.StringVar(&c.PublicScheme, "public-scheme", c.PublicScheme, "对外协议（https）")
 	fs.StringVar(&c.LogLevel, "log-level", c.LogLevel, "debug|info|warn|error")
+	fs.IntVar(&c.PortMin, "port-min", c.PortMin, "站点端口区间下界")
+	fs.IntVar(&c.PortMax, "port-max", c.PortMax, "站点端口区间上界")
 	fs.BoolVar(&c.Healthcheck, "healthcheck", false, "自检后退出（供容器 HEALTHCHECK 使用）")
 	fs.BoolVar(&c.ShowVersion, "version", false, "打印版本后退出")
 	if err := fs.Parse(args); err != nil {
@@ -59,6 +71,9 @@ func Load(args []string, version string) (*Config, error) {
 	if c.PublicScheme != "http" && c.PublicScheme != "https" {
 		return nil, fmt.Errorf("public-scheme 只能是 http 或 https")
 	}
+	if c.PortMin < 1024 || c.PortMax > 65535 || c.PortMax < c.PortMin {
+		return nil, fmt.Errorf("port-min/port-max 不合法: %d-%d", c.PortMin, c.PortMax)
+	}
 	if !isLoopbackListen(c.Listen) {
 		// 不禁止，但必须显式知道自己在干什么：门户不走 TLS，暴露到公网等于裸奔。
 		fmt.Fprintf(os.Stderr, "警告: LISTEN=%s 不是回环地址，portal 本身不做 TLS，请确认前面有 cloudflared 之类的终结者\n", c.Listen)
@@ -67,6 +82,15 @@ func Load(args []string, version string) (*Config, error) {
 }
 
 // env 读环境变量，空值时回退默认值。
+func envInt(key string, def int) int {
+	if v, ok := os.LookupEnv(key); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+			return n
+		}
+	}
+	return def
+}
+
 func env(key, def string) string {
 	if v, ok := os.LookupEnv(key); ok && strings.TrimSpace(v) != "" {
 		return v

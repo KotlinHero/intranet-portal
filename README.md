@@ -20,6 +20,9 @@
 M0 已在本机用假上游验证过：Host 透传、上游 302 改写为 https、根路径跳入口、未知 Host 404、
 停用/上游不可达 503、清单热加载、`-healthcheck`。
 
+**并已在 A 上用真实内网系统（某内网业务系统）验证**：经 portal 取到 200 且页面字节数与直连一致；
+上游 302 被改写为 `https://demo.example.com/demo/index.html`（`Server: Apache-Coyote/1.1` 证明仍是真实 Tomcat）。
+
 ## 本地跑起来
 
 ```bash
@@ -48,6 +51,7 @@ curl -si -H 'Host: demo.example.com' http://127.0.0.1:9000/demo/
 | `PORTAL_HOST` | `intranet.example.com` | 门户自身域名（含导航页/API/healthz） |
 | `PUBLIC_SCHEME` | `https` | 对外协议，用于改写 `Location` |
 | `LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
+| `PORT_MIN` / `PORT_MAX` | `20000` / `29999` | 站点端口分配区间（迁移历史端口或本地验证时可临时调整） |
 
 ## 部署
 

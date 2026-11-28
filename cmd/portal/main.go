@@ -52,7 +52,7 @@ func main() {
 
 func run(cfg *config.Config, log *slog.Logger) error {
 	sitesPath := filepath.Join(cfg.DataDir, "sites.json")
-	store, err := sites.Open(sitesPath)
+	store, err := sites.Open(sitesPath, cfg.PortMin, cfg.PortMax)
 	if err != nil {
 		return fmt.Errorf("加载站点清单失败: %w", err)
 	}
@@ -92,6 +92,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		"baseDomain", cfg.BaseDomain,
 		"sites", len(store.List()),
 		"data", sitesPath,
+		"portRange", fmt.Sprintf("%d-%d", cfg.PortMin, cfg.PortMax),
 	)
 
 	errc := make(chan error, 1)

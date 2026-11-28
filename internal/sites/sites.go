@@ -24,7 +24,8 @@ import (
 // SchemaVersion 是当前清单格式版本。后续加字段时只做加法，并在这里升版本。
 const SchemaVersion = 1
 
-// 端口分配区间：20000–29999，避免与系统服务、其他转发的端口冲突。
+// 默认端口分配区间：20000–29999，避免与系统服务、其他转发的端口冲突。
+// 可用 -port-min/-port-max 覆盖（本地验证或迁移历史端口时有用）。
 const (
 	MinPort = 20000
 	MaxPort = 29999
@@ -59,7 +60,9 @@ type File struct {
 
 // Store 持有清单的内存副本，并发安全。
 type Store struct {
-	path string
+	path    string
+	portMin int
+	portMax int
 
 	mu      sync.RWMutex
 	sites   []Site
@@ -67,9 +70,12 @@ type Store struct {
 	size    int64
 }
 
-// Open 打开（或初始化）清单文件。
-func Open(path string) (*Store, error) {
-	s := &Store{path: path}
+// Open 打开（或初始化）清单文件。portRange 是可选的两个值 [min,max]，缺省用默认区间。
+func Open(path string, portRange ...int) (*Store, error) {
+	s := &Store{path: path, portMin: MinPort, portMax: MaxPort}
+	if len(portRange) == 2 && portRange[0] > 0 && portRange[1] >= portRange[0] {
+		s.portMin, s.portMax = portRange[0], portRange[1]
+	}
 	if err := s.reload(true); err != nil {
 		return nil, err
 	}
@@ -186,7 +192,7 @@ func (s *Store) reload(createIfMissing bool) error {
 	if f.SchemaVersion > SchemaVersion {
 		return fmt.Errorf("清单版本 %d 高于本程序支持的 %d，请升级 portal", f.SchemaVersion, SchemaVersion)
 	}
-	if err := Validate(f.Sites); err != nil {
+	if err := ValidateRange(f.Sites, s.portMin, s.portMax); err != nil {
 		return err
 	}
 	sort.Slice(f.Sites, func(i, j int) bool { return f.Sites[i].Slug < f.Sites[j].Slug })
@@ -201,7 +207,7 @@ func (s *Store) reload(createIfMissing bool) error {
 
 // Save 原子写入整份清单（M1 起网页写清单时使用）。
 func (s *Store) Save(list []Site) error {
-	if err := Validate(list); err != nil {
+	if err := ValidateRange(list, s.portMin, s.portMax); err != nil {
 		return err
 	}
 	sorted := make([]Site, len(list))
@@ -228,8 +234,11 @@ func (s *Store) Save(list []Site) error {
 	return nil
 }
 
-// Validate 校验清单的字段约束。任何一条不合法都整体拒绝，避免半坏状态。
-func Validate(list []Site) error {
+// Validate 用默认端口区间校验清单。
+func Validate(list []Site) error { return ValidateRange(list, MinPort, MaxPort) }
+
+// ValidateRange 校验清单的字段约束。任何一条不合法都整体拒绝，避免半坏状态。
+func ValidateRange(list []Site, portMin, portMax int) error {
 	seenSlug := map[string]bool{}
 	seenPort := map[int]string{}
 	for i, it := range list {
@@ -245,8 +254,8 @@ func Validate(list []Site) error {
 		if strings.TrimSpace(it.Name) == "" {
 			return fmt.Errorf("%s: name 不能为空", where)
 		}
-		if it.LocalPort < MinPort || it.LocalPort > MaxPort {
-			return fmt.Errorf("%s: localPort 必须在 %d–%d", where, MinPort, MaxPort)
+		if it.LocalPort < portMin || it.LocalPort > portMax {
+			return fmt.Errorf("%s: localPort 必须在 %d–%d", where, portMin, portMax)
 		}
 		if other, dup := seenPort[it.LocalPort]; dup {
 			return fmt.Errorf("%s: localPort %d 与 %s 冲突", where, it.LocalPort, other)
