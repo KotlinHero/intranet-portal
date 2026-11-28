@@ -14,7 +14,7 @@
 |---|---|---|
 | **M0** | 反代 + 手写 `sites.json` + 内嵌导航页 + 探活 + 热加载 | ✅ 已完成 |
 | **M1** | React 导航页 + 网页增删改站点 + 端口自动分配 + 审计 + 目标地址白名单 | ✅ 已完成 |
-| M2 | `/api/agent/*`：期望状态下发、状态上报 | 待做 |
+| **M2** | `/api/agent/desired`（长轮询）、`/status`、`/register`（写 A 的 authorized_keys）；agent 侧调和循环 | ✅ 已完成 |
 | M3 | 运维收尾（安全组、备份、镜像版本化） | 待做 |
 
 M0 已在本机用假上游验证过：Host 透传、上游 302 改写为 https、根路径跳入口、未知 Host 404、
@@ -52,6 +52,9 @@ curl -si -H 'Host: demo.example.com' http://127.0.0.1:9000/demo/
 | `PUBLIC_SCHEME` | `https` | 对外协议，用于改写 `Location` |
 | `LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
 | `ADMIN_TOKEN` | 空 | 管理接口令牌；**为空则管理接口禁用（503）** |
+| `AGENT_TOKEN` | 空 | agent 接口令牌；**为空则 agent 接口禁用（503）** |
+| `UPLINK_USER` / `UPLINK_HOST` / `UPLINK_PORT` | `tunnel` / 空 / `22` | 下发给 agent 的 ssh 上行目标（A）；host 为空时 `/desired` 返回 500 |
+| `AUTHORIZED_KEYS_PATH` | 空 | portal 直接维护的 authorized_keys 路径；为空则不同步公钥 |
 | `PORT_MIN` / `PORT_MAX` | `20000` / `29999` | 站点端口分配区间（迁移历史端口或本地验证时可临时调整） |
 
 ## 部署

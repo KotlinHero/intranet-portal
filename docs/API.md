@@ -82,9 +82,7 @@ Content-Type: application/json
 审计：每次变更追加一行 JSONL 到 `data/audit.log`，`actor` 取
 `Cf-Access-Authenticated-User-Email`（取不到记 `unknown`）。
 
-## 计划中
-
-### `GET /api/agent/desired`（M2）
+### `GET /api/agent/desired`（M2，已实现，需 `X-Agent-Token`）
 
 agent 轮询/长轮询的期望状态。
 
@@ -101,25 +99,38 @@ agent 轮询/长轮询的期望状态。
 }
 ```
 
-支持长轮询：若 `revision` 未变，服务端最多挂起 25 秒再返回（带 `If-None-Match`/`revision` 参数）。
+**长轮询**：带 `?revision=N&wait=25s`。若清单 revision 仍等于 N，服务端挂起到变更或超时
+（超时上限由 `--long-poll` 控制，默认 25s）。网页上一改清单，长轮询立即返回，
+隧道启动延迟从 30s 降到 <1s。
 
-### `POST /api/agent/status`（M2）
+只下发 `enabled: true` 的站点；`localPort` 由 portal 分配，agent 只负责在 A 上绑这个端口。
+
+### `POST /api/agent/status`（M2，已实现）
 
 ```json
 { "agentId": "site-a", "agentVersion": "0.2.0", "sshOk": true,
   "sites": [ { "slug": "demo", "state": "running", "since": "…", "lastError": null } ] }
 ```
 
-### `POST /api/agent/register`（M2）
+### `POST /api/agent/register`（M2，已实现）
 
-安装时登记 agent 和公钥。命中重复 `agentId` 但指纹不同 → `409 id_conflict`（克隆镜像场景）。
+安装/启动时登记 agent 和公钥。成功后会**重写 A 上 `AUTHORIZED_KEYS_PATH` 的托管段**：
+
+```
+# BEGIN intranet-portal managed (do not edit)
+restrict,port-forwarding,command="/bin/false" ssh-ed25519 AAAA… intranet-agent:3f9c21ab
+# END intranet-portal managed
+```
+
+- 只改托管段，手工添加的密钥不会被冲掉；
+- 命中重复 `agentId` 但指纹不同 → **409**（Windows 镜像克隆的典型症状）。
 
 ```json
 { "agentId": "3f9c21ab", "label": "W7-CHIS-01", "fingerprint": "sha256:…",
   "publicKey": "ssh-ed25519 AAAA… intranet-agent@3f9c21ab" }
 ```
 
-### `GET /api/agent/v1/binary?arch=amd64`（M2）
+### `GET /api/agent/v1/binary?arch=amd64`（M3）
 
 返回 agent 二进制，响应头 `X-Checksum-SHA256`；支持 `Range` 续传。接口版本代号固定为 `v1`，
 即使将来协议演进也要长期可用 —— 老 agent 靠它完成自我更新。

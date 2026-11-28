@@ -18,33 +18,43 @@ const (
 
 // Config 是 portal 的全部运行参数。
 type Config struct {
-	Listen       string // 例如 127.0.0.1:9000 —— 默认只绑回环
-	DataDir      string // sites.json 所在目录
-	BaseDomain   string // example.com
-	PortalHost   string // intranet.example.com
-	PublicScheme string // https
-	LogLevel     string // debug | info | warn | error
-	AdminToken   string // 管理接口令牌；为空则管理接口禁用
-	PortMin      int    // 站点端口分配区间下界
-	PortMax      int    // 站点端口分配区间上界
-	Healthcheck  bool   // -healthcheck：自检后退出（给 distroless 的 HEALTHCHECK 用）
-	ShowVersion  bool
-	Version      string
+	Listen             string // 例如 127.0.0.1:9000 —— 默认只绑回环
+	DataDir            string // sites.json 所在目录
+	BaseDomain         string // example.com
+	PortalHost         string // intranet.example.com
+	PublicScheme       string // https
+	LogLevel           string // debug | info | warn | error
+	AdminToken         string // 管理接口令牌；为空则管理接口禁用
+	AgentToken         string // agent 接口令牌；为空则 agent 接口禁用
+	UplinkUser         string // ssh 上行账号（A 上的 tunnel 用户）
+	UplinkHost         string // A 的公网地址
+	UplinkPort         int    // A 的 ssh 端口
+	AuthorizedKeysPath string // portal 直接维护的 authorized_keys 路径；空则不同步
+	PortMin            int    // 站点端口分配区间下界
+	PortMax            int    // 站点端口分配区间上界
+	Healthcheck        bool   // -healthcheck：自检后退出（给 distroless 的 HEALTHCHECK 用）
+	ShowVersion        bool
+	Version            string
 }
 
 // Load 解析环境变量 + 命令行。返回的 Config 已完成默认值与校验。
 func Load(args []string, version string) (*Config, error) {
 	c := &Config{
-		Listen:       env("LISTEN", "127.0.0.1:9000"),
-		DataDir:      env("DATA_DIR", "./data"),
-		BaseDomain:   env("BASE_DOMAIN", "example.com"),
-		PortalHost:   env("PORTAL_HOST", "intranet.example.com"),
-		PublicScheme: env("PUBLIC_SCHEME", "https"),
-		LogLevel:     env("LOG_LEVEL", "info"),
-		AdminToken:   env("ADMIN_TOKEN", ""),
-		PortMin:      envInt("PORT_MIN", sitesMinPort),
-		PortMax:      envInt("PORT_MAX", sitesMaxPort),
-		Version:      version,
+		Listen:             env("LISTEN", "127.0.0.1:9000"),
+		DataDir:            env("DATA_DIR", "./data"),
+		BaseDomain:         env("BASE_DOMAIN", "example.com"),
+		PortalHost:         env("PORTAL_HOST", "intranet.example.com"),
+		PublicScheme:       env("PUBLIC_SCHEME", "https"),
+		LogLevel:           env("LOG_LEVEL", "info"),
+		AdminToken:         env("ADMIN_TOKEN", ""),
+		AgentToken:         env("AGENT_TOKEN", ""),
+		UplinkUser:         env("UPLINK_USER", "tunnel"),
+		UplinkHost:         env("UPLINK_HOST", ""),
+		UplinkPort:         envInt("UPLINK_PORT", 22),
+		AuthorizedKeysPath: env("AUTHORIZED_KEYS_PATH", ""),
+		PortMin:            envInt("PORT_MIN", sitesMinPort),
+		PortMax:            envInt("PORT_MAX", sitesMaxPort),
+		Version:            version,
 	}
 
 	fs := flag.NewFlagSet("portal", flag.ContinueOnError)
@@ -55,6 +65,11 @@ func Load(args []string, version string) (*Config, error) {
 	fs.StringVar(&c.PublicScheme, "public-scheme", c.PublicScheme, "对外协议（https）")
 	fs.StringVar(&c.LogLevel, "log-level", c.LogLevel, "debug|info|warn|error")
 	fs.StringVar(&c.AdminToken, "admin-token", c.AdminToken, "管理接口令牌（留空则禁用管理接口）")
+	fs.StringVar(&c.AgentToken, "agent-token", c.AgentToken, "agent 接口令牌（留空则禁用 agent 接口）")
+	fs.StringVar(&c.UplinkUser, "uplink-user", c.UplinkUser, "ssh 上行账号")
+	fs.StringVar(&c.UplinkHost, "uplink-host", c.UplinkHost, "A 的公网地址")
+	fs.IntVar(&c.UplinkPort, "uplink-port", c.UplinkPort, "A 的 ssh 端口")
+	fs.StringVar(&c.AuthorizedKeysPath, "authorized-keys", c.AuthorizedKeysPath, "维护的 authorized_keys 路径（留空则不同步公钥）")
 	fs.IntVar(&c.PortMin, "port-min", c.PortMin, "站点端口区间下界")
 	fs.IntVar(&c.PortMax, "port-max", c.PortMax, "站点端口区间上界")
 	fs.BoolVar(&c.Healthcheck, "healthcheck", false, "自检后退出（供容器 HEALTHCHECK 使用）")
