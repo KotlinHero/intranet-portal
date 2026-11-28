@@ -1,0 +1,56 @@
+# 基础设施inventory（示例）
+#
+# 复制本文件为 deploy/inventory.yml（已在 .gitignore 中），填入真实值。
+# 仓库里的文档一律使用占位符（203.0.113.0/24、198.51.100.0/24 是 RFC 5737 文档地址段，
+# example.com 是保留域名），真实值只存在于本地这份文件与服务器上的 .env。
+#
+# 用法：
+#   1. deploy/inventory.yml 是"人看的清单"，记录真实拓扑，方便对照与交接；
+#   2. 真正生效的配置仍然是服务器上的 .env + docker-compose.yml（secrets 不落在这份清单里）；
+#   3. 不要把带真实值的文件提交、也不要贴进 issue/PR。
+
+portal:
+  # 门户域名（Cloudflare 代理，走 Cloudflare Tunnel）
+  host: intranet.example.com
+  # 站点域名的公共后缀；站点是平级 <slug>.<base_domain>
+  base_domain: example.com
+  # portal 容器监听的地址（只绑回环）
+  listen: 127.0.0.1:9000
+  # 部署目录
+  deploy_dir: /opt/intranet-portal
+
+cloudflare:
+  zone: example.com
+  # 本地托管 tunnel 的 UUID（cloudflared config.yml 里的 tunnel: 字段）
+  tunnel_id: 11111111-1111-1111-1111-111111111111
+  # 本机 cloudflared 的配置文件位置
+  cloudflared_config: /opt/stack/cloudflared/config.yml
+
+uplink:
+  # 公网服务器 A 的 ssh 入口（agent 拨向这里）
+  host: 203.0.113.10
+  port: 22
+  user: tunnel
+  # portal 直接维护的 authorized_keys（A 上的绝对路径）
+  authorized_keys: /home/tunnel/.ssh/authorized_keys
+  # 云厂商控制台里的安全组：只放行 ssh 端口；隧道端口（20000+）不应对公网开放
+  security_group_open_ports: [22]
+
+site_agent:
+  # 内网那台常驻机器（Win7 台式机）
+  label: site-a
+  ssh_path: 'C:\Program Files\Git\usr\bin\ssh.exe'
+  data_dir: 'C:\ProgramData\intranet-agent'
+  # 自动更新窗口（本地时间）
+  update_window: 02:00-05:00
+
+sites:
+  - slug: demo
+    name: 某内网业务系统
+    # 内网目标地址（只有 agent 会连它；portal 只做记录）
+    target: 192.168.1.10:8080
+    entry_path: /app/index.html
+  - slug: oa
+    name: 内网 OA
+    target: 192.168.1.11:80
+    entry_path: /

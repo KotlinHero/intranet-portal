@@ -1,0 +1,22 @@
+# 文本文件统一按 LF 存储（Windows 检出时由 core.autocrlf 决定工作区换行符），
+# 避免"整个文件被重写"的假 diff。
+* text=auto eol=lf
+
+# shell 脚本必须 LF
+*.sh text eol=lf
+
+# 明确按文本处理（避免被当二进制后无法 diff）
+*.html text
+*.css text
+*.js text
+*.json text
+*.md text
+*.yml text
+*.yaml text
+
+# 二进制
+*.exe binary
+*.png binary
+*.jpg binary
+*.zip binary
+*.gz binary

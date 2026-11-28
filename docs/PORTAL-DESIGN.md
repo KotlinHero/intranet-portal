@@ -1,3 +1,6 @@
+> 说明：本文中的 IP / 域名 / 隧道 ID / 站点名均为**脱敏占位**（`203.0.113.0/24`、`198.51.100.0/24` 是 RFC 5737 文档专用地址段，`example.com` 是保留域名）。
+> 真实值不进仓库：见 `deploy/inventory.example.yml`。
+
 # 导航门户方案（可行，但有三个前置条件）
 
 > 需求：公网服务器 A 已有域名。B（Win7 台式机）上的工具把内网网站**注册**到 A；A 上有一个**导航页**，点一下就能访问内网网站，取代现在"把 IP:端口 换成 A 的 IP:端口"的用法。
@@ -226,7 +229,7 @@ oa.example.com {
 
 ```
 HTTP/1.1 403 Forbidden
-Server: JDTP
+Server: <provider-gateway>
 <title>网页禁止访问</title>
 <script>... mainFrame.src = "https://illegalitydomain.cloudprovider.com" ...</script>
 ```

@@ -80,6 +80,7 @@ cloudflared 侧只需要两条 ingress（见 `deploy/cloudflared-ingress.yml`）
 - 文档索引：`docs/README.md` —— 系统设计、场景复盘、ADR、API 契约、运维记录
 - **未完成事项**：`docs/TODO.md`（上线步骤 / 安全收口 / 待验证假设 / 技术债 / v1.0 验收清单）
 - 仓库内的 agent/人协作约定：`AGENTS.md`
+- **真实基础设施清单**：`cp deploy/inventory.example.yml deploy/inventory.yml` 后填值（后者已 gitignore，不进仓库）
 
 ## 设计要点
 

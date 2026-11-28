@@ -38,8 +38,8 @@ func TestRewriteLocation(t *testing.T) {
 
 func TestNormalizeHost(t *testing.T) {
 	cases := map[string]string{
-		"DEMO.KotlinHero.Tech":      "demo.example.com",
-		"demo.example.com:443":  "demo.example.com",
+		"DEMO.Example.COM":       "demo.example.com",
+		"demo.example.com:443":   "demo.example.com",
 		"  intranet.example.com": "intranet.example.com",
 	}
 	for in, want := range cases {

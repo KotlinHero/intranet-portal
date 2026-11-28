@@ -10,6 +10,9 @@
 | [OPS-LOG.md](OPS-LOG.md) | A 服务器上的运维变更记录（cloudflared 改 host 网络、密钥轮换、权限收口） | 疑问"服务器上到底改过什么" |
 | [TODO.md](TODO.md) | **未完成事项台账**：上线步骤、安全收口、待验证假设、技术债、v1.0 验收清单 | 每次开工先看；干完就在里面勾掉 |
 
+真实基础设施清单（IP / 域名 / tunnel ID / 站点）不进仓库：
+复制 `deploy/inventory.example.yml` 为 `deploy/inventory.yml`（已 gitignore）后填真实值。
+
 客户端仓库 `intranet-agent` 的约束（Go 1.20 钉子、HideWindow、零入站）见它自己的 `README.md`。
 
 ## 历史

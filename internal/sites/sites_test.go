@@ -16,7 +16,7 @@ func TestValidate(t *testing.T) {
 		name string
 		site Site
 	}{
-		{"slug 大写", Site{Slug: "Lsehr", Name: "x", Target: "a:1", LocalPort: 20011}},
+		{"slug 大写", Site{Slug: "Demo", Name: "x", Target: "a:1", LocalPort: 20011}},
 		{"slug 以中划线结尾", Site{Slug: "demo-", Name: "x", Target: "a:1", LocalPort: 20011}},
 		{"端口越界", Site{Slug: "demo", Name: "x", Target: "a:1", LocalPort: 22}},
 		{"target 无端口", Site{Slug: "demo", Name: "x", Target: "192.168.1.10", LocalPort: 20011}},

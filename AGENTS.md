@@ -47,6 +47,12 @@ internal/audit/      变更审计（JSONL）
 web/                 Vite + React + TS（产物写入 internal/webui/static）
 ```
 
+## 脱敏约定
+
+仓库里的 IP / 域名 / 隧道 ID / 站点名**一律用占位符**：`203.0.113.0/24`、`198.51.100.0/24`
+（RFC 5737 文档地址段）、`example.com`（保留域名）、`11111111-…`（隧道 ID）。
+真实值只写在 `deploy/inventory.yml`（已 gitignore）。**不要把真实值写进代码、文档、测试或提交信息。**
+
 ## 硬规则（改了会出事）
 
 1. **只反代清单里存在的 slug**，非 `*.<base-domain>` 的 Host 一律 404 —— 不然就是开放代理。

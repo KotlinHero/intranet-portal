@@ -17,3 +17,6 @@
 
 # 编辑器/构建残留
 *~
+
+# 真实基础设施清单（只保留 example 版本进仓库）
+/deploy/inventory.yml

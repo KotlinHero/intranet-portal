@@ -1,3 +1,6 @@
+> 说明：本文中的 IP / 域名 / 隧道 ID / 站点名均为**脱敏占位**（`203.0.113.0/24`、`198.51.100.0/24` 是 RFC 5737 文档专用地址段，`example.com` 是保留域名）。
+> 真实值不进仓库：见 `deploy/inventory.example.yml`。
+
 # 运维变更记录（2026-11-28）
 
 服务器：`203.0.113.10`（Debian 12，云厂商 VM，docker 29.10，主机名 `<host>`）
@@ -23,7 +26,7 @@
 
 ### 2. DNS（`cloudflared tunnel route dns`，用服务器上的 cert.pem）
 
-- 新增 `demo.example.com` → `11111111-….cfargotunnel.com`（CNAME，proxied）
+- 新增 `demo.example.com` → `<TUNNEL_ID>.cfargotunnel.com`（CNAME，proxied）
 - 新增 `nav.example.com` → 同上
 
 > 更具体的记录优先于通配，所以 `*` 那条指向死源的 A 记录（导致 521）暂未处理，可择机删除。
