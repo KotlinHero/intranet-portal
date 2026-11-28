@@ -78,8 +78,9 @@
 | # | 事项 | 状态 |
 |---|---|---|
 | 29 | README 的部署章节按 A 上真实路径（`/opt/intranet-portal`）重写 | ⬜ 上线后补 |
+| 29b | 两个新仓库**已脱敏**（占位符 + `deploy/inventory.yml` 忽略），可随时转 public | ✅ 已备好；当前仍 private |
 | 30 | `CHANGELOG.md` 起步（M0–M3 回溯） | ⬜ |
-| 31 | 归档 `simple-ssh-tunnel-manager`（保留作原型参考） | ⬜ 上线稳定后 |
+| 31 | 归档 `simple-ssh-tunnel-manager`（保留作原型参考） | ✅ 已转为 private 并 archive（2026-11-28），README 顶部标注指向本仓库 |
 
 ---
 
