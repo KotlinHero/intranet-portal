@@ -40,6 +40,13 @@ func New(cfg *config.Config, store *sites.Store, log *slog.Logger, portal http.H
 	return &Handler{cfg: cfg, store: store, log: log, portal: portal, cache: map[string]*httputil.ReverseProxy{}}
 }
 
+// SetPortal 设置门户自身的 handler（先构造 handler 再注入 UI，避免循环依赖）。
+func (h *Handler) SetPortal(portal http.Handler) {
+	h.mu.Lock()
+	h.portal = portal
+	h.mu.Unlock()
+}
+
 // Invalidate 清空代理缓存（清单变更后调用）。
 func (h *Handler) Invalidate() {
 	h.mu.Lock()
@@ -52,7 +59,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case host == h.cfg.PortalHost:
-		h.portal.ServeHTTP(w, r)
+		h.mu.Lock()
+		portal := h.portal
+		h.mu.Unlock()
+		if portal == nil {
+			http.Error(w, "门户未就绪", http.StatusServiceUnavailable)
+			return
+		}
+		portal.ServeHTTP(w, r)
 		return
 	case strings.HasSuffix(host, "."+h.cfg.BaseDomain):
 		slug := strings.TrimSuffix(host, "."+h.cfg.BaseDomain)

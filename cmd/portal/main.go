@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/KotlinHero/intranet-portal/internal/admin"
+	"github.com/KotlinHero/intranet-portal/internal/audit"
 	"github.com/KotlinHero/intranet-portal/internal/config"
 	"github.com/KotlinHero/intranet-portal/internal/probe"
 	"github.com/KotlinHero/intranet-portal/internal/proxy"
@@ -58,8 +60,22 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	}
 
 	checker := probe.New(3*time.Second, 800*time.Millisecond)
-	ui := webui.Handler(cfg, store, checker)
-	handler := proxy.New(cfg, store, log, ui)
+
+	al, err := audit.Open(filepath.Join(cfg.DataDir, "audit.log"))
+	if err != nil {
+		return fmt.Errorf("打开审计日志失败: %w", err)
+	}
+
+	handler := proxy.New(cfg, store, log, nil) // 先占位，构造完 UI 再回填
+
+	onChange := func() {
+		handler.Invalidate()
+		checker.Reset()
+		log.Info("站点清单已变更", "revision", store.Revision(), "sites", len(store.List()))
+	}
+	adminCtl := admin.New(store, al, cfg.AdminToken, onChange, log)
+	ui := webui.Handler(cfg, store, checker, adminCtl.Register)
+	handler.SetPortal(ui)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -93,6 +109,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		"sites", len(store.List()),
 		"data", sitesPath,
 		"portRange", fmt.Sprintf("%d-%d", cfg.PortMin, cfg.PortMax),
+		"adminEnabled", cfg.AdminToken != "",
 	)
 
 	errc := make(chan error, 1)

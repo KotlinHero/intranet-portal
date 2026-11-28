@@ -20,14 +20,24 @@ import (
 var staticFS embed.FS
 
 // Handler 返回门户自身的 mux（挂在 portalHost 上）。
-func Handler(cfg *config.Config, store *sites.Store, checker *probe.Checker) http.Handler {
+// registerAdmin 由调用方注入管理接口路由（M1 的站点 CRUD），可为 nil。
+func Handler(cfg *config.Config, store *sites.Store, checker *probe.Checker, registerAdmin func(*http.ServeMux)) http.Handler {
 	mux := http.NewServeMux()
 
 	sub, err := fs.Sub(staticFS, "static")
 	if err != nil {
 		panic(err)
 	}
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(sub))))
+	// Vite 产物：index.html + /assets/*（构建输出到 internal/webui/static）
+	fileServer := http.FileServer(http.FS(sub))
+	mux.Handle("GET /assets/", fileServer)
+	mux.Handle("GET /static/", http.StripPrefix("/static/", fileServer))
+	mux.Handle("GET /favicon.svg", fileServer)
+	mux.Handle("GET /favicon.ico", fileServer)
+
+	if registerAdmin != nil {
+		registerAdmin(mux)
+	}
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -77,7 +87,7 @@ func Handler(cfg *config.Config, store *sites.Store, checker *probe.Checker) htt
 		})
 	})
 
-	// 其余路径一律回落 index.html（M1 换成 SPA 后正好复用）。
+	// 其余路径一律回落 index.html（SPA 前端路由）。
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		b, err := fs.ReadFile(sub, "index.html")
 		if err != nil {

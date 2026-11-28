@@ -1,22 +1,31 @@
-# 多阶段构建：Go 静态二进制 + distroless。
-#
-# 前端（M1 起）在 web/ 下用 Vite 构建，产物直接输出到 internal/webui/static，
-# 随 go:embed 打进二进制 —— 生产环境不需要任何 JS 运行时。
+# 多阶段构建：
+#   1) node 阶段构建 React 导航页 → 输出到 internal/webui/static
+#   2) go 阶段把前端产物 go:embed 进二进制
+#   3) distroless 运行（~15MB，无 shell/curl）
 #
 # 镜像里没有 shell / curl / tzdata：
 #   - HEALTHCHECK 用二进制自带的 -healthcheck
 #   - 日志时间统一 UTC，展示时由浏览器转本地时区
 
 ARG GO_VERSION=1.25
+ARG NODE_VERSION=22
+
+FROM node:${NODE_VERSION}-alpine AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json* ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build          # vite outDir -> ../internal/webui/static
 
 FROM golang:${GO_VERSION}-alpine AS build
 WORKDIR /src
-
-# 依赖层单独缓存
 COPY go.mod go.sum* ./
 RUN go mod download
 
 COPY . .
+# vite outDir 是 /web/../internal/webui/static
+COPY --from=web /internal/webui/static ./internal/webui/static
+
 ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=linux go build \
       -trimpath \

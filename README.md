@@ -13,7 +13,7 @@
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | **M0** | 反代 + 手写 `sites.json` + 内嵌导航页 + 探活 + 热加载 | ✅ 已完成 |
-| M1 | React 导航页、网页增删站点、审计 | 待做 |
+| **M1** | React 导航页 + 网页增删改站点 + 端口自动分配 + 审计 + 目标地址白名单 | ✅ 已完成 |
 | M2 | `/api/agent/*`：期望状态下发、状态上报 | 待做 |
 | M3 | 运维收尾（安全组、备份、镜像版本化） | 待做 |
 
@@ -51,6 +51,7 @@ curl -si -H 'Host: demo.example.com' http://127.0.0.1:9000/demo/
 | `PORTAL_HOST` | `intranet.example.com` | 门户自身域名（含导航页/API/healthz） |
 | `PUBLIC_SCHEME` | `https` | 对外协议，用于改写 `Location` |
 | `LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
+| `ADMIN_TOKEN` | 空 | 管理接口令牌；**为空则管理接口禁用（503）** |
 | `PORT_MIN` / `PORT_MAX` | `20000` / `29999` | 站点端口分配区间（迁移历史端口或本地验证时可临时调整） |
 
 ## 部署
@@ -85,5 +86,9 @@ cloudflared 侧只需要两条 ingress（见 `deploy/cloudflared-ingress.yml`）
 
 ```bash
 bash scripts/smoke.sh     # 起假上游 + portal，12 项断言（反代/改写/隔离/故障）
-go test ./...             # 单元测试：Location 改写、清单校验、原子写
+go test ./...             # 单元测试：Location 改写、清单校验、原子写、
+                          #          管理接口（鉴权/端口分配/revision/审计）、目标地址白名单
 ```
+
+M1 的界面已在真实浏览器里走通：新增站点 → 卡片出现（离线/端口未监听）→ 停用 →
+编辑（target 预填、slug 只读）→ 保存 → 删除（确认框）→ 空态。

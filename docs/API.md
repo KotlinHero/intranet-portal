@@ -39,6 +39,49 @@
 }
 ```
 
+### 管理接口（M1，需要 `X-Admin-Token`）
+
+未配置 `ADMIN_TOKEN` 时整组接口返回 **503**（宁可不可用，也不要在 Access 没配好时暴露可写入口）。
+令牌错误返回 **401**。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/api/admin/session` | 校验令牌；返回 `revision` 与当前操作者（CF Access 邮箱头） |
+| `GET` | `/api/admin/sites` | **完整**记录（含 `target`/`localPort`），供编辑表单预填 |
+| `POST` | `/api/admin/sites` | 新增站点 |
+| `PATCH` | `/api/admin/sites/{slug}` | 改 name/target/entryPath/agentId/enabled（**slug 不可改**） |
+| `DELETE` | `/api/admin/sites/{slug}` | 删除站点 |
+| `GET` | `/api/admin/audit?limit=100` | 最近的变更记录（JSONL 尾部） |
+
+新增示例：
+
+```http
+POST /api/admin/sites
+X-Admin-Token: ******
+Content-Type: application/json
+
+{ "slug": "demo", "name": "某内网业务系统",
+  "target": "192.168.1.10:8080", "entryPath": "/demo/index.html" }
+```
+
+```json
+{ "revision": 7,
+  "site": { "slug": "demo", "name": "某内网业务系统",
+            "target": "192.168.1.10:8080", "entryPath": "/demo/index.html",
+            "localPort": 20000, "agentId": "", "enabled": true } }
+```
+
+约束（违反返回 400/409）：
+
+- `slug`：`^[a-z0-9](?:[a-z0-9-]{0,18}[a-z0-9])?$`，唯一；
+- `target`：只允许内网地址（RFC1918 / CGNAT / IPv6 ULA）；拒绝回环、链路本地（含
+  `169.254.169.254` 元数据地址）、组播、公网地址、`localhost`；
+- `localPort`：缺省自动从 20000 起挑第一个空闲端口；也可显式指定（必须在区间内且不冲突）；
+- 每次写操作 `revision` +1 —— M2 的 agent 用它做长轮询比对。
+
+审计：每次变更追加一行 JSONL 到 `data/audit.log`，`actor` 取
+`Cf-Access-Authenticated-User-Email`（取不到记 `unknown`）。
+
 ## 计划中
 
 ### `GET /api/agent/desired`（M2）

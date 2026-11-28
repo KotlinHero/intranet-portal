@@ -5,10 +5,13 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 
 .PHONY: run build test vet fmt image up logs
 
-run:   ## 本地跑（需要先准备 data/sites.json）
-	go run ./cmd/portal -listen 127.0.0.1:9000 -data ./data
+run:   ## 本地跑（需要先准备 data/sites.json；前端需先 make web）
+	go run ./cmd/portal -listen 127.0.0.1:9000 -data ./data -admin-token dev
 
-build:
+web:
+	cd web && npm ci --no-audit --no-fund && npm run build
+
+build: web
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN).exe ./cmd/portal
 
 test:

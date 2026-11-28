@@ -54,8 +54,10 @@ type Reserved struct {
 
 // File 是 sites.json 的顶层结构。
 type File struct {
-	SchemaVersion int    `json:"schemaVersion"`
-	Sites         []Site `json:"sites"`
+	SchemaVersion int `json:"schemaVersion"`
+	// Revision 每次写清单 +1。agent 用它做长轮询的比对基准（未变则挂起等待）。
+	Revision int64  `json:"revision"`
+	Sites    []Site `json:"sites"`
 }
 
 // Store 持有清单的内存副本，并发安全。
@@ -64,10 +66,11 @@ type Store struct {
 	portMin int
 	portMax int
 
-	mu      sync.RWMutex
-	sites   []Site
-	modTime time.Time
-	size    int64
+	mu       sync.RWMutex
+	sites    []Site
+	revision int64
+	modTime  time.Time
+	size     int64
 }
 
 // Open 打开（或初始化）清单文件。portRange 是可选的两个值 [min,max]，缺省用默认区间。
@@ -84,6 +87,13 @@ func Open(path string, portRange ...int) (*Store, error) {
 
 // Path 返回清单文件路径。
 func (s *Store) Path() string { return s.path }
+
+// Revision 返回当前清单版本号（0 表示从未写过）。
+func (s *Store) Revision() int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.revision
+}
 
 // List 返回按 slug 排序的副本。
 func (s *Store) List() []Site {
@@ -199,6 +209,7 @@ func (s *Store) reload(createIfMissing bool) error {
 
 	s.mu.Lock()
 	s.sites = f.Sites
+	s.revision = f.Revision
 	s.modTime = fi.ModTime()
 	s.size = fi.Size()
 	s.mu.Unlock()
@@ -214,7 +225,11 @@ func (s *Store) Save(list []Site) error {
 	copy(sorted, list)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Slug < sorted[j].Slug })
 
-	f := File{SchemaVersion: SchemaVersion, Sites: sorted}
+	s.mu.RLock()
+	rev := s.revision + 1
+	s.mu.RUnlock()
+
+	f := File{SchemaVersion: SchemaVersion, Revision: rev, Sites: sorted}
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return err
@@ -228,10 +243,29 @@ func (s *Store) Save(list []Site) error {
 	}
 	s.mu.Lock()
 	s.sites = sorted
+	s.revision = rev
 	s.modTime = fi.ModTime()
 	s.size = fi.Size()
 	s.mu.Unlock()
 	return nil
+}
+
+// Mutate 以"读-改-写"的方式整体更新清单，并自动校验、bump revision。
+// 回调里返回的新列表会被 ValidateRange 检查；失败则内存与磁盘都不变。
+func (s *Store) Mutate(fn func(current []Site) ([]Site, error)) (int64, error) {
+	s.mu.Lock()
+	current := make([]Site, len(s.sites))
+	copy(current, s.sites)
+	s.mu.Unlock()
+
+	next, err := fn(current)
+	if err != nil {
+		return s.Revision(), err
+	}
+	if err := s.Save(next); err != nil {
+		return s.Revision(), err
+	}
+	return s.Revision(), nil
 }
 
 // Validate 用默认端口区间校验清单。
@@ -262,8 +296,8 @@ func ValidateRange(list []Site, portMin, portMax int) error {
 		}
 		seenPort[it.LocalPort] = it.Slug
 
-		if _, _, err := SplitHostPort(it.Target); err != nil {
-			return fmt.Errorf("%s: target 必须是 host:port（%v）", where, err)
+		if err := ValidateTarget(it.Target); err != nil {
+			return fmt.Errorf("%s: %v", where, err)
 		}
 		if it.EntryPath != "" && !strings.HasPrefix(it.EntryPath, "/") {
 			return fmt.Errorf("%s: entryPath 必须以 / 开头", where)

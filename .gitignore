@@ -10,3 +10,10 @@
 /data/
 /deploy/data/
 .env
+
+# 前端依赖（构建产物 internal/webui/static 是提交的，方便直接 go build）
+/web/node_modules/
+/web/dist/
+
+# 编辑器/构建残留
+*~

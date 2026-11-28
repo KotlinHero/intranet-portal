@@ -24,6 +24,7 @@ type Config struct {
 	PortalHost   string // intranet.example.com
 	PublicScheme string // https
 	LogLevel     string // debug | info | warn | error
+	AdminToken   string // 管理接口令牌；为空则管理接口禁用
 	PortMin      int    // 站点端口分配区间下界
 	PortMax      int    // 站点端口分配区间上界
 	Healthcheck  bool   // -healthcheck：自检后退出（给 distroless 的 HEALTHCHECK 用）
@@ -40,6 +41,7 @@ func Load(args []string, version string) (*Config, error) {
 		PortalHost:   env("PORTAL_HOST", "intranet.example.com"),
 		PublicScheme: env("PUBLIC_SCHEME", "https"),
 		LogLevel:     env("LOG_LEVEL", "info"),
+		AdminToken:   env("ADMIN_TOKEN", ""),
 		PortMin:      envInt("PORT_MIN", sitesMinPort),
 		PortMax:      envInt("PORT_MAX", sitesMaxPort),
 		Version:      version,
@@ -52,6 +54,7 @@ func Load(args []string, version string) (*Config, error) {
 	fs.StringVar(&c.PortalHost, "portal-host", c.PortalHost, "门户自身域名")
 	fs.StringVar(&c.PublicScheme, "public-scheme", c.PublicScheme, "对外协议（https）")
 	fs.StringVar(&c.LogLevel, "log-level", c.LogLevel, "debug|info|warn|error")
+	fs.StringVar(&c.AdminToken, "admin-token", c.AdminToken, "管理接口令牌（留空则禁用管理接口）")
 	fs.IntVar(&c.PortMin, "port-min", c.PortMin, "站点端口区间下界")
 	fs.IntVar(&c.PortMax, "port-max", c.PortMax, "站点端口区间上界")
 	fs.BoolVar(&c.Healthcheck, "healthcheck", false, "自检后退出（供容器 HEALTHCHECK 使用）")
