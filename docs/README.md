@@ -8,6 +8,7 @@
 | [ADR-0001.md](ADR-0001.md) | 关键决策记录：门户兼反代、声明式 agent、每站点一条 ssh、host 网络、平级域名 | 想知道"为什么这么设计" |
 | [API.md](API.md) | 门户 ↔ agent 的 HTTP 契约（已实现 + 计划中） | 改接口、写 agent 时 |
 | [OPS-LOG.md](OPS-LOG.md) | A 服务器上的运维变更记录（cloudflared 改 host 网络、密钥轮换、权限收口） | 疑问"服务器上到底改过什么" |
+| [TODO.md](TODO.md) | **未完成事项台账**：上线步骤、安全收口、待验证假设、技术债、v1.0 验收清单 | 每次开工先看；干完就在里面勾掉 |
 
 客户端仓库 `intranet-agent` 的约束（Go 1.20 钉子、HideWindow、零入站）见它自己的 `README.md`。
 

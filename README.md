@@ -78,6 +78,8 @@ cloudflared 侧只需要两条 ingress（见 `deploy/cloudflared-ingress.yml`）
 
 - 客户端：`intranet-agent`（Win7 上的常驻服务，Go 1.20 单 exe，无 GUI）
 - 文档索引：`docs/README.md` —— 系统设计、场景复盘、ADR、API 契约、运维记录
+- **未完成事项**：`docs/TODO.md`（上线步骤 / 安全收口 / 待验证假设 / 技术债 / v1.0 验收清单）
+- 仓库内的 agent/人协作约定：`AGENTS.md`
 
 ## 设计要点
 

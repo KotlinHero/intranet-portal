@@ -1,0 +1,89 @@
+# AGENTS.md — intranet-portal
+
+内网网站导航门户。**给在这个仓库里干活的 AI agent / 人看的操作手册**。产品背景与设计理由见 `docs/`。
+
+## 一句话
+
+按域名反向代理到 `127.0.0.1:<localPort>`（隧道由 `intranet-agent` 用 `ssh -R` 打上来的），
+外加导航页、站点管理、agent 接口、二进制分发。
+
+```
+使用者 → Cloudflare(Access) → cloudflared(host 网络) → portal(127.0.0.1:9000)
+                                    → 127.0.0.1:<localPort> → ssh -R → agent → 内网网站
+```
+
+## 常用命令
+
+```bash
+make web          # 构建前端 → internal/webui/static（go:embed 的来源，产物已入库）
+make build        # 构建二进制（依赖 web 产物）
+make test         # go test ./...
+make vet fmt
+bash scripts/smoke.sh   # 端到端自测：起假上游 + portal，12 项断言
+docker compose up -d --build
+```
+
+本地跑（`Host` 决定路由，必须带对）：
+
+```bash
+python scripts/fake-upstream.py --port 20011          # 假 Tomcat：/demo/ 按 Host 生成绝对 302
+./portal.exe -listen 127.0.0.1:9000 -data /tmp/d -portal-host 127.0.0.1 -admin-token dev
+curl -H 'Host: demo.example.com' http://127.0.0.1:9000/demo/index.html
+```
+
+## 目录
+
+```
+cmd/portal/          启动、优雅退出、-healthcheck、请求日志
+internal/sites/      清单（校验/原子写/mtime 热加载）+ target 白名单
+internal/proxy/      按 Host 分发、Host 透传、Location 改写、连接中页面
+internal/probe/      TCP 探活（3s 缓存）
+internal/webui/      门户自身 mux + 内嵌前端（static/ 由 Vite 生成）
+internal/admin/      站点 CRUD + X-Admin-Token
+internal/agents/     agent 登记表（心跳只放内存）
+internal/agentapi/   desired 长轮询 / status / register / 二进制分发
+internal/agentdist/  data/agent/ 目录里的版本扫描与 sha256
+internal/audit/      变更审计（JSONL）
+web/                 Vite + React + TS（产物写入 internal/webui/static）
+```
+
+## 硬规则（改了会出事）
+
+1. **只反代清单里存在的 slug**，非 `*.<base-domain>` 的 Host 一律 404 —— 不然就是开放代理。
+2. **`Host` 必须原样透传给上游**。老系统（Tomcat/Apache-Coyote）用它生成 302；改成 `127.0.0.1:port` 会让用户被甩回内网地址。
+3. **回程 `Location` 只改写两类**：`http→https`、`上游地址→对外域名`。别做通用重写，会破坏应用自身跳转。
+4. **不设 `WriteTimeout`**，`FlushInterval: -1`：导出大文件/长轮询/SSE 不能被切断。
+5. **portal 不做 TLS，只绑回环**。`LISTEN` 改成 `0.0.0.0` 等于把管理接口裸奔（启动会打印警告）。
+6. **令牌失败即关闭（fail-closed）**：`ADMIN_TOKEN`/`AGENT_TOKEN` 为空时对应接口返回 503，不要"默认放行"。
+7. **`target` 只能是内网地址**（RFC1918/CGNAT/ULA）。拒绝回环、`169.254.*`、公网 —— 否则这个接口就是内网探测器。
+8. **写清单必须 bump `revision`** 并触发 `notifier.Bump()`，agent 的长轮询靠它。写文件用原子替换（temp + rename）。
+9. **长轮询语义**：不带 `wait` = 立即返回（首次同步要快）；带 `wait` 才挂起，上限 `LongPollMax`。
+10. **`authorized_keys` 只改托管段**（`# BEGIN intranet-portal managed` … `# END`），手工密钥必须保留。
+
+## 坑（都踩过）
+
+- **`-healthcheck` 必须自带 `Host: <portalHost>`**：路由器按 Host 分发，不带就是 404。
+- **前端产物是提交进仓库的**（`internal/webui/static/`），`go:embed` 需要它存在；改前端后必须 `make web` 再提交，否则二进制里是旧页面。
+- **Vite `outDir` 指向 `../internal/webui/static`**，`emptyOutDir: true` 会把旧 hash 资源清掉。
+- **测试里别断言文件权限 0600**：Windows 上 `os.Chmod` 只映射只读位。`runtime.GOOS != "windows"` 时再断言。
+- **npm 需要放行 esbuild 的 postinstall**（npm 11 的 allow-scripts），否则 `vite build` 找不到原生二进制。
+- **`data/` 必须可写**：M1 起网页要写 `sites.json` / `audit.log` / `agents.json`，compose 里不能再挂 `:ro`。
+- **写 `authorized_keys` 需要容器对目标目录有写权限**，所以 compose 默认 `user: "0"`；只在本机回环上服务，风险可控。
+- **本机 `curl -d` 发中文**在 GBK 控制台会把名字写坏；测 UTF-8 用 `--data-binary @file`。
+- **`pkill -f portal` 会杀掉承载命令的 shell**（命令行里含同样字符串）；按端口找 PID。
+
+## 测试要求
+
+- 改 `proxy`：跑 `scripts/smoke.sh`，并补 `internal/proxy/proxy_test.go` 的改写用例。
+- 改 `sites`/`admin`/`agentapi`/`agentdist`：必须有表驱动单测；校验、幂等、冲突码（400/401/404/409/503）都要覆盖。
+- 改长轮询：验证"变更被唤醒"和"超时返回"两个方向（`agentapi_test.go` 有范例）。
+
+## 提交
+
+中文提交信息，`type(scope): 摘要` + 若干 bullet 说明**为什么**。不要提交 `portal.exe`、`web/node_modules`。
+文档改动与代码改动可以同一提交，但要在信息里点明。
+
+## 文档索引
+
+`docs/README.md` 是入口。硬性要求：改了协议/端口/安全模型，同步更新 `docs/API.md` 或 `docs/ARCHITECTURE.md`，
+并在 `docs/TODO.md` 里勾掉对应条目。历史决策见 `docs/ADR-0001.md`、`docs/ADR-0002.md`。
