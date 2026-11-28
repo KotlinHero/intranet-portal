@@ -67,6 +67,11 @@ docker compose exec portal /portal -healthcheck   # 健康检查
 
 cloudflared 侧只需要两条 ingress（见 `deploy/cloudflared-ingress.yml`）。
 
+## 相关仓库与文档
+
+- 客户端：`intranet-agent`（Win7 上的常驻服务，Go 1.20 单 exe，无 GUI）
+- 文档索引：`docs/README.md` —— 系统设计、场景复盘、ADR、API 契约、运维记录
+
 ## 设计要点
 
 - **只反代清单里存在的 slug**，其他 Host 一律 404 —— 不做开放代理。
