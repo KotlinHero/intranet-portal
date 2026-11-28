@@ -80,3 +80,23 @@
 
 - `demo` 登录是否依赖 IE/ActiveX 插件（`html/plugAssistant.html` 实测 404）——需拿真实账号在目标浏览器上走一遍
 - cloudflared 连接落地在 `lax11/lax13`（洛杉矶），大陆访问延迟主要来自这里；若不稳定可试 `--protocol http2`
+
+---
+
+## 2026-11-28 晚（M2 联调中发现，待处理）
+
+### 1. `GatewayPorts yes` 会覆盖客户端指定的绑定地址
+
+实测：agent 用的是 `-R 127.0.0.1:20000:<target>`，但 A 上仍然是 `0.0.0.0:20000`。
+原因：`sshd_config` 里 `GatewayPorts yes` 会**忽略客户端请求的绑定地址**，强制绑通配。
+
+**要改成 `GatewayPorts no`**（或 `clientspecified`），之后客户端说 `127.0.0.1` 就只绑回环 ——
+这也是"隧道端口不暴露公网"的前提。改完需 `systemctl restart ssh`，B 侧的隧道会自动重连。
+
+### 2. 22 端口正在被扫描爆破
+
+`journalctl -u ssh` 里有来自 `198.51.100.77` 的持续尝试（`invalid user ubuntu` 等），
+并触发过 `MaxStartups throttling`（表现为偶发 `kex_exchange_identification: ... abort`，
+我自己的 SSH 也被打断过两次）。
+
+建议：装 `fail2ban`；`PasswordAuthentication no`（现在只允许密钥）；考虑把 sshd 换到高位端口。
