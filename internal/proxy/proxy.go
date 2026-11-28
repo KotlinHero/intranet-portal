@@ -1,0 +1,223 @@
+// Package proxy 是按域名分发的反向代理。
+//
+// 规则（M0）：
+//   - Host == portalHost          → 交给门户 UI/API
+//   - Host == <slug>.<baseDomain> → 反代到 127.0.0.1:<localPort>（只绑回环，由 ssh -R 提供）
+//   - 其他 Host                   → 404
+//
+// 这里刻意不做成通用代理：只反代清单里存在且已启用的 slug，避免变成开放代理。
+package proxy
+
+import (
+	"fmt"
+	"html"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/KotlinHero/intranet-portal/internal/config"
+	"github.com/KotlinHero/intranet-portal/internal/sites"
+)
+
+// Handler 实现 http.Handler。
+type Handler struct {
+	cfg    *config.Config
+	store  *sites.Store
+	log    *slog.Logger
+	portal http.Handler // 门户自身（UI + API + /healthz）
+
+	mu    sync.Mutex
+	cache map[string]*httputil.ReverseProxy // key: slug|localPort
+}
+
+// New 构造 Handler。
+func New(cfg *config.Config, store *sites.Store, log *slog.Logger, portal http.Handler) *Handler {
+	return &Handler{cfg: cfg, store: store, log: log, portal: portal, cache: map[string]*httputil.ReverseProxy{}}
+}
+
+// Invalidate 清空代理缓存（清单变更后调用）。
+func (h *Handler) Invalidate() {
+	h.mu.Lock()
+	h.cache = map[string]*httputil.ReverseProxy{}
+	h.mu.Unlock()
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	host := normalizeHost(r.Host)
+
+	switch {
+	case host == h.cfg.PortalHost:
+		h.portal.ServeHTTP(w, r)
+		return
+	case strings.HasSuffix(host, "."+h.cfg.BaseDomain):
+		slug := strings.TrimSuffix(host, "."+h.cfg.BaseDomain)
+		if slug == "" || strings.Contains(slug, ".") {
+			h.notFound(w, r)
+			return
+		}
+		h.serveSite(w, r, host, slug)
+		return
+	default:
+		h.notFound(w, r)
+	}
+}
+
+func (h *Handler) serveSite(w http.ResponseWriter, r *http.Request, host, slug string) {
+	site, ok := h.store.BySlug(slug)
+	if !ok {
+		h.notFound(w, r)
+		return
+	}
+	if !site.Enabled {
+		h.renderPage(w, r, http.StatusServiceUnavailable, site.Name, "该站点已停用")
+		return
+	}
+
+	// 根路径直接跳到入口页，省掉一次 302 打到内网应用上（老应用对 "/" 常常 404）。
+	if r.URL.Path == "/" && site.EntryPath != "" {
+		http.Redirect(w, r, h.cfg.PublicScheme+"://"+host+site.EntryPath, http.StatusFound)
+		return
+	}
+
+	h.proxyFor(site).ServeHTTP(w, r)
+}
+
+// proxyFor 按 (slug, localPort) 缓存 ReverseProxy，避免每请求重建。
+func (h *Handler) proxyFor(site sites.Site) *httputil.ReverseProxy {
+	key := site.Slug + "|" + strconv.Itoa(site.LocalPort)
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if p, ok := h.cache[key]; ok {
+		return p
+	}
+	p := h.build(site)
+	h.cache[key] = p
+	return p
+}
+
+func (h *Handler) build(site sites.Site) *httputil.ReverseProxy {
+	upstream := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(site.LocalPort))}
+	publicHost := site.Slug + "." + h.cfg.BaseDomain
+	scheme := h.cfg.PublicScheme
+	log := h.log.With("site", site.Slug, "port", site.LocalPort)
+
+	return &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(upstream)
+			// SetURL 会把 Out.Host 改成上游地址，这里必须还原成客户端发的 Host：
+			// 老系统（Tomcat / Apache-Coyote）就是这么生成 302 的。
+			pr.Out.Host = pr.In.Host
+			pr.SetXForwarded()
+			pr.Out.Header.Set("X-Forwarded-Proto", scheme)
+			pr.Out.Header.Set("X-Forwarded-Host", pr.In.Host)
+			for k, v := range site.Headers { // 预留：站点级附加头
+				pr.Out.Header.Set(k, v)
+			}
+		},
+		ModifyResponse: func(res *http.Response) error {
+			rewriteLocation(res.Header, upstream.Host, publicHost, scheme)
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if r.Context().Err() != nil { // 客户端主动断开：不要刷日志
+				return
+			}
+			log.Warn("反代失败", "err", err)
+			h.renderPage(w, r, http.StatusServiceUnavailable, site.Name,
+				"内网站点暂时不可达，正在重试…")
+		},
+		FlushInterval: -1, // 流式透传（SSE / 大文件导出）
+	}
+}
+
+// rewriteLocation 把上游吐出来的绝对跳转改写成对外域名 + https。
+//
+// 典型情况：Tomcat 收到 Host: demo.example.com 后返回
+// Location: http://demo.example.com/demo/index.html —— 只需要升级 scheme。
+// 另一种：上游用了自己看到的地址（127.0.0.1:20011），要把主机名整体换掉。
+func rewriteLocation(hdr http.Header, upstreamHost, publicHost, scheme string) {
+	locs := hdr.Values("Location")
+	if len(locs) == 0 {
+		return
+	}
+	out := make([]string, 0, len(locs))
+	for _, raw := range locs {
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" {
+			out = append(out, raw) // 相对跳转，原样保留
+			continue
+		}
+		if u.Host == upstreamHost || equalHost(u.Host, "127.0.0.1") || equalHost(u.Host, "localhost") {
+			u.Host = publicHost
+		}
+		if equalHost(u.Host, publicHost) {
+			u.Scheme = scheme
+		}
+		out = append(out, u.String())
+	}
+	hdr.Del("Location")
+	for _, v := range out {
+		hdr.Add("Location", v)
+	}
+}
+
+func equalHost(a, b string) bool {
+	return strings.EqualFold(normalizeHost(a), normalizeHost(b))
+}
+
+// normalizeHost 去掉端口并转小写。
+func normalizeHost(h string) string {
+	h = strings.TrimSpace(strings.ToLower(h))
+	if h == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		return host
+	}
+	return strings.TrimSuffix(h, ".")
+}
+
+func (h *Handler) notFound(w http.ResponseWriter, r *http.Request) {
+	h.renderPage(w, r, http.StatusNotFound, "", "未知站点")
+}
+
+// renderPage 给浏览器一个可读的兜底页面；给 API 客户端返回纯文本。
+func (h *Handler) renderPage(w http.ResponseWriter, r *http.Request, code int, title, msg string) {
+	if !wantsHTML(r) {
+		http.Error(w, msg, code)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if code == http.StatusServiceUnavailable {
+		w.Header().Set("Retry-After", "2")
+	}
+	w.WriteHeader(code)
+	name := html.EscapeString(title)
+	fmt.Fprintf(w, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="2">
+<title>%[2]s</title>
+<style>body{font-family:system-ui,sans-serif;background:#0b1220;color:#e5e7eb;display:grid;place-items:center;height:100vh;margin:0}
+.box{text-align:center;max-width:32rem;padding:2rem}h1{font-size:1.1rem;font-weight:600;margin:0 0 .5rem}
+p{color:#94a3b8;margin:0;font-size:.9rem}</style></head>
+<body><div class="box"><h1>%[1]s</h1><p>%[3]s</p></div></body></html>`,
+		name, pageTitle(name), html.EscapeString(msg))
+}
+
+func pageTitle(name string) string {
+	if name == "" {
+		return "内网门户"
+	}
+	return name
+}
+
+func wantsHTML(r *http.Request) bool {
+	return strings.Contains(r.Header.Get("Accept"), "text/html") || r.Header.Get("Sec-Fetch-Mode") != ""
+}

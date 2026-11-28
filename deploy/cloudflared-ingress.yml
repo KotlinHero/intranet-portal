@@ -1,0 +1,38 @@
+# cloudflared 侧配置片段（放在 A 上，和现有 tunnel 合并）
+#
+# 关键：两条规则就够了 —— 具体主机在前，通配在后。
+# 通配 `*.example.com` 已用 `cloudflared tunnel ingress rule <url>` 实测匹配成功，
+# 且具体 hostname 优先命中。
+#
+# 前提：cloudflared 使用 host 网络，才能访问宿主回环 127.0.0.1:9000。
+
+ingress:
+  - hostname: stack.example.com
+    service: http://127.0.0.1:8080
+    originRequest:
+      connectTimeout: 30s
+
+  - hostname: example.com
+    service: http://127.0.0.1:8081
+    originRequest:
+      connectTimeout: 30s
+
+  - hostname: www.example.com
+    service: http://127.0.0.1:8081
+    originRequest:
+      connectTimeout: 30s
+
+  # 门户：导航页 + 内部 API
+  - hostname: intranet.example.com
+    service: http://127.0.0.1:9000
+    originRequest:
+      connectTimeout: 10s
+
+  # 所有内网站点统一交给 portal，由它按 Host 反代到 127.0.0.1:<localPort>
+  # ⇒ 新增站点不需要改这里、不需要重启 cloudflared
+  - hostname: "*.example.com"
+    service: http://127.0.0.1:9000
+    originRequest:
+      connectTimeout: 10s
+
+  - service: http_status:404

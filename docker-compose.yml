@@ -1,0 +1,49 @@
+# intranet-portal 单服务栈。
+#
+# 关键点：network_mode: host —— portal 要反代到宿主回环上的 127.0.0.1:<localPort>
+# （这些端口由 intranet-agent 的 ssh -R 提供）。桥接网络里的 127.0.0.1 是容器自己，
+# 摸不到宿主的转发口。同理 cloudflared 也用 host 网络，二者通过 127.0.0.1 通信。
+
+name: intranet-portal
+
+services:
+  portal:
+    image: ghcr.io/kotlinhero/intranet-portal:${PORTAL_TAG:-latest}
+    build:
+      context: .
+      args:
+        VERSION: ${PORTAL_TAG:-dev}
+    container_name: intranet-portal
+    restart: unless-stopped
+
+    # 必须：访问宿主的 127.0.0.1:<隧道端口>
+    network_mode: host
+
+    environment:
+      LISTEN: 127.0.0.1:9000
+      DATA_DIR: /data
+      BASE_DOMAIN: ${BASE_DOMAIN:-example.com}
+      PORTAL_HOST: ${PORTAL_HOST:-intranet.example.com}
+      PUBLIC_SCHEME: ${PUBLIC_SCHEME:-https}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      TZ: Asia/Shanghai
+
+    volumes:
+      # M0 只读：清单靠手工维护。M1 网页开始写清单后改成 rw。
+      - ./data:/data:ro
+
+    read_only: true
+    stop_grace_period: 10s
+
+    healthcheck:
+      test: ["CMD", "/portal", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

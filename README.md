@@ -1,0 +1,80 @@
+# intranet-portal
+
+内网网站导航门户：**一个域名进来看清单，点卡片直接访问内网系统**。
+隧道由另一侧的 `intranet-agent`（跑在内网 Windows 机器上）用 `ssh -R` 打到本机回环端口，本服务只负责
+**按域名反代 + 导航页 + 在线状态**。
+
+```
+使用者 ──https──▶ Cloudflare(Access) ──▶ cloudflared ──▶ portal ──▶ 127.0.0.1:<port> ──ssh -R──▶ agent ──▶ 内网网站
+```
+
+## 当前进度
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| **M0** | 反代 + 手写 `sites.json` + 内嵌导航页 + 探活 + 热加载 | ✅ 已完成 |
+| M1 | React 导航页、网页增删站点、审计 | 待做 |
+| M2 | `/api/agent/*`：期望状态下发、状态上报 | 待做 |
+| M3 | 运维收尾（安全组、备份、镜像版本化） | 待做 |
+
+M0 已在本机用假上游验证过：Host 透传、上游 302 改写为 https、根路径跳入口、未知 Host 404、
+停用/上游不可达 503、清单热加载、`-healthcheck`。
+
+## 本地跑起来
+
+```bash
+# 1. 假上游（模拟 Tomcat：/demo/ 会按 Host 生成绝对 302）
+python scripts/fake-upstream.py --port 20011
+
+# 2. 门户
+mkdir -p /tmp/m0data && cp data/sites.example.json /tmp/m0data/sites.json
+go run ./cmd/portal -listen 127.0.0.1:9000 -data /tmp/m0data \
+                   -base-domain example.com -portal-host intranet.example.com
+
+# 3. 验证
+curl -s -H 'Host: intranet.example.com' http://127.0.0.1:9000/api/sites
+curl -si -H 'Host: demo.example.com' http://127.0.0.1:9000/demo/
+```
+
+`Host` 决定一切，所以本地调试**必须带 `-H 'Host: ...'`**，用浏览器则需要 `hosts` 或者走 cloudflared。
+
+## 配置（环境变量）
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `LISTEN` | `127.0.0.1:9000` | **只绑回环**；不做 TLS，前面必须有 cloudflared |
+| `DATA_DIR` | `./data` | `sites.json` 所在目录 |
+| `BASE_DOMAIN` | `example.com` | 站点域名后缀 |
+| `PORTAL_HOST` | `intranet.example.com` | 门户自身域名（含导航页/API/healthz） |
+| `PUBLIC_SCHEME` | `https` | 对外协议，用于改写 `Location` |
+| `LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
+
+## 部署
+
+```bash
+# 镜像（distroless，约 12MB）
+docker build -t intranet-portal:local .
+
+# 运行（host 网络是必须的：要访问宿主回环上的隧道端口）
+cp data/sites.example.json data/sites.json
+docker compose up -d
+docker compose exec portal /portal -healthcheck   # 健康检查
+```
+
+cloudflared 侧只需要两条 ingress（见 `deploy/cloudflared-ingress.yml`）。
+
+## 设计要点
+
+- **只反代清单里存在的 slug**，其他 Host 一律 404 —— 不做开放代理。
+- **Host 原样透传**给上游：老系统（Tomcat/Apache-Coyote）靠它生成 302；否则会跳回内网 IP。
+- **回程 `Location` 改写**：`http://` 升级为 `https://`、上游地址换成对外域名。
+- **不设 WriteTimeout**：导出大文件/长轮询不能被切断；`FlushInterval=-1` 保证流式。
+- **健康检查用二进制自带子命令**：distroless 里没有 curl/wget。
+- 详见 `docs/ADR-0001.md`。
+
+## 自测
+
+```bash
+bash scripts/smoke.sh     # 起假上游 + portal，12 项断言（反代/改写/隔离/故障）
+go test ./...             # 单元测试：Location 改写、清单校验、原子写
+```

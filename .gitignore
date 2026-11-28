@@ -1,0 +1,12 @@
+# 编译产物
+/portal
+/portal.exe
+/portal.prev.exe
+/dist/
+*.test
+*.out
+
+# 本地数据（sites.json 由部署时提供 / M1 起由网页写入）
+/data/
+/deploy/data/
+.env
