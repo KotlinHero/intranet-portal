@@ -26,13 +26,29 @@ services:
       PORTAL_HOST: ${PORTAL_HOST:-intranet.example.com}
       PUBLIC_SCHEME: ${PUBLIC_SCHEME:-https}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      # 管理接口（网页增删站点）
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN in .env}
+      # agent 接口 + 上行目标
+      AGENT_TOKEN: ${AGENT_TOKEN:?set AGENT_TOKEN in .env}
+      UPLINK_USER: ${UPLINK_USER:-tunnel}
+      UPLINK_HOST: ${UPLINK_HOST:?set UPLINK_HOST in .env}
+      UPLINK_PORT: ${UPLINK_PORT:-22}
+      # portal 直接维护 A 上 tunnel 账号的 authorized_keys
+      AUTHORIZED_KEYS_PATH: ${AUTHORIZED_KEYS_PATH:-/home/tunnel/.ssh/authorized_keys}
+      # 自动更新：把 agent 二进制放进 ./data/agent/
+      AGENT_DIST_DIR: /data/agent
+      AGENT_UPDATE_MODE: ${AGENT_UPDATE_MODE:-auto}
       TZ: Asia/Shanghai
 
     volumes:
-      # M0 只读：清单靠手工维护。M1 网页开始写清单后改成 rw。
-      - ./data:/data:ro
+      # 可写：M1 起网页会写 sites.json / audit.log / agents.json，
+      # M3 起还要放 agent 二进制（data/agent/）
+      - ./data:/data
 
     read_only: true
+    # 需要写宿主上的 authorized_keys 时，容器用户必须对那个目录有写权限；
+    # 简单做法是让 portal 以 root 运行（只在本机回环上服务，风险可控）。
+    user: "${PORTAL_UID:-0}"
     stop_grace_period: 10s
 
     healthcheck:

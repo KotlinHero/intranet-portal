@@ -15,7 +15,7 @@
 | **M0** | 反代 + 手写 `sites.json` + 内嵌导航页 + 探活 + 热加载 | ✅ 已完成 |
 | **M1** | React 导航页 + 网页增删改站点 + 端口自动分配 + 审计 + 目标地址白名单 | ✅ 已完成 |
 | **M2** | `/api/agent/desired`（长轮询）、`/status`、`/register`（写 A 的 authorized_keys）；agent 侧调和循环 | ✅ 已完成 |
-| M3 | 运维收尾（安全组、备份、镜像版本化） | 待做 |
+| **M3** | 自动更新（二进制分发 + 校验 + 替换 + 回滚）、备份脚本、发布脚本 | ✅ 已完成（线上部署待做） |
 
 M0 已在本机用假上游验证过：Host 透传、上游 302 改写为 https、根路径跳入口、未知 Host 404、
 停用/上游不可达 503、清单热加载、`-healthcheck`。
@@ -55,6 +55,9 @@ curl -si -H 'Host: demo.example.com' http://127.0.0.1:9000/demo/
 | `AGENT_TOKEN` | 空 | agent 接口令牌；**为空则 agent 接口禁用（503）** |
 | `UPLINK_USER` / `UPLINK_HOST` / `UPLINK_PORT` | `tunnel` / 空 / `22` | 下发给 agent 的 ssh 上行目标（A）；host 为空时 `/desired` 返回 500 |
 | `AUTHORIZED_KEYS_PATH` | 空 | portal 直接维护的 authorized_keys 路径；为空则不同步公钥 |
+| `AGENT_DIST_DIR` | `<data>/agent` | agent 二进制目录（自动更新用） |
+| `AGENT_UPDATE_MODE` | `auto` | `auto` 下发更新 / `hold` 暂停全部自动更新 |
+| `AGENT_MIN_SUPPORTED` | 空 | 仅下发给客户端的"最低支持版本"提示 |
 | `PORT_MIN` / `PORT_MAX` | `20000` / `29999` | 站点端口分配区间（迁移历史端口或本地验证时可临时调整） |
 
 ## 部署
@@ -84,6 +87,23 @@ cloudflared 侧只需要两条 ingress（见 `deploy/cloudflared-ingress.yml`）
 - **不设 WriteTimeout**：导出大文件/长轮询不能被切断；`FlushInterval=-1` 保证流式。
 - **健康检查用二进制自带子命令**：distroless 里没有 curl/wget。
 - 详见 `docs/ADR-0001.md`。
+
+## 发布新版本 agent
+
+```bash
+# 在 agent 仓库：make build（产物 dist/intranet-agent.exe）
+./deploy/publish-agent.sh 0.3.1
+```
+
+portal 扫描 `data/agent/` 后自动下发；agent 在下一个更新窗口（默认 02:00–05:00）
+下载、校验 sha256、改名替换、退出，由服务管理器拉起新版本。失败两次自动回滚。
+详见 `docs/ADR-0002.md`。
+
+## 备份
+
+```bash
+./deploy/backup.sh          # tar ./data → /root/intranet-portal-backups，保留 14 份
+```
 
 ## 自测
 

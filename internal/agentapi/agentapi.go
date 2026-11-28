@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/KotlinHero/intranet-portal/internal/agentdist"
 	"github.com/KotlinHero/intranet-portal/internal/agents"
 	"github.com/KotlinHero/intranet-portal/internal/sites"
 )
@@ -41,6 +42,10 @@ type Config struct {
 	Uplink             Uplink
 	AuthorizedKeysPath string // 空则不同步公钥
 	LongPollMax        time.Duration
+
+	Dist         *agentdist.Store // agent 二进制目录（nil 则不下发更新）
+	UpdateMode   string           // auto（默认）| hold
+	MinSupported string           // 低于这个版本的 agent 必须更新（仅做提示）
 }
 
 // Controller 实现 /api/agent/*。
@@ -67,6 +72,8 @@ func (c *Controller) Register(mux *http.ServeMux) {
 	mux.Handle("GET /api/agent/desired", c.guard(http.HandlerFunc(c.handleDesired)))
 	mux.Handle("POST /api/agent/status", c.guard(http.HandlerFunc(c.handleStatus)))
 	mux.Handle("POST /api/agent/register", c.guard(http.HandlerFunc(c.handleRegister)))
+	mux.Handle("GET /api/agent/v1/manifest", c.guard(http.HandlerFunc(c.handleManifest)))
+	mux.Handle("GET /api/agent/v1/binary", c.guard(http.HandlerFunc(c.handleBinary)))
 }
 
 func (c *Controller) guard(next http.Handler) http.Handler {
@@ -91,24 +98,41 @@ type desiredSite struct {
 	EntryPath string `json:"entryPath,omitempty"`
 }
 
+// agentUpdate 是自动更新指令。
+type agentUpdate struct {
+	TargetVersion string `json:"targetVersion"`
+	MinSupported  string `json:"minSupported,omitempty"`
+	DownloadPath  string `json:"downloadPath"`
+	SHA256        string `json:"sha256"`
+	Size          int64  `json:"size"`
+}
+
 type desiredResp struct {
 	Revision int64         `json:"revision"`
 	Uplink   Uplink        `json:"uplink"`
 	Sites    []desiredSite `json:"sites"`
+	Agent    *agentUpdate  `json:"agent,omitempty"`
 }
 
 // handleDesired 支持长轮询：revision 未变就挂起到有变更或超时为止。
 // 这样"网页点保存 → 隧道 1 秒内起来"，不用每 30 秒才对齐一次。
 func (c *Controller) handleDesired(w http.ResponseWriter, r *http.Request) {
 	after, _ := strconv.ParseInt(r.URL.Query().Get("revision"), 10, 64)
-	wait := c.cfg.LongPollMax
+
+	// 不带 wait 参数 = 立即返回（客户端首次同步就靠这个）。
+	// 带 wait 才会挂起，且上限不超过 LongPollMax。
+	var wait time.Duration
 	if v := r.URL.Query().Get("wait"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil && d > 0 && d <= c.cfg.LongPollMax {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
 			wait = d
+			if wait > c.cfg.LongPollMax {
+				wait = c.cfg.LongPollMax
+			}
 		}
 	}
 
-	if wait > 0 && after > 0 && after == c.store.Revision() {
+	// after == 当前 revision 就挂起（包括 0）：客户端已是最新，等下一次变更。
+	if wait > 0 && after == c.store.Revision() {
 		ctx, cancel := context.WithTimeout(r.Context(), wait)
 		defer cancel()
 		c.notify.Wait(ctx, after, func() int64 { return c.store.Revision() })
@@ -121,6 +145,7 @@ func (c *Controller) handleDesired(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := desiredResp{Revision: c.store.Revision(), Uplink: c.cfg.Uplink, Sites: []desiredSite{}}
+	resp.Agent = c.updateFor(archOf(r))
 	for _, s := range c.store.List() {
 		if !s.Enabled {
 			continue // 停用的站点不下发 → agent 会把对应隧道停掉
@@ -130,6 +155,71 @@ func (c *Controller) handleDesired(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// updateFor 组装自动更新指令。hold 模式下不下发。
+func (c *Controller) updateFor(arch string) *agentUpdate {
+	if c.cfg.Dist == nil || strings.EqualFold(c.cfg.UpdateMode, "hold") {
+		return nil
+	}
+	a, ok := c.cfg.Dist.Latest(arch)
+	if !ok {
+		return nil
+	}
+	return &agentUpdate{
+		TargetVersion: a.Version,
+		MinSupported:  c.cfg.MinSupported,
+		DownloadPath:  "/api/agent/v1/binary?arch=" + arch,
+		SHA256:        a.SHA256,
+		Size:          a.Size,
+	}
+}
+
+func archOf(r *http.Request) string {
+	arch := strings.TrimSpace(r.URL.Query().Get("arch"))
+	switch arch {
+	case "386", "amd64", "arm64":
+		return arch
+	default:
+		return "amd64"
+	}
+}
+
+func (c *Controller) handleManifest(w http.ResponseWriter, r *http.Request) {
+	if c.cfg.Dist == nil {
+		writeErr(w, http.StatusNotFound, "未配置 agent 二进制目录")
+		return
+	}
+	a, ok := c.cfg.Dist.Latest(archOf(r))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "没有该架构的 agent 二进制")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version": a.Version,
+		"arch":    a.Arch,
+		"size":    a.Size,
+		"sha256":  a.SHA256,
+		"path":    "/api/agent/v1/binary?arch=" + a.Arch,
+	})
+}
+
+// handleBinary 下发二进制。http.ServeFile 自带 Range 支持（断点续传）。
+func (c *Controller) handleBinary(w http.ResponseWriter, r *http.Request) {
+	if c.cfg.Dist == nil {
+		writeErr(w, http.StatusNotFound, "未配置 agent 二进制目录")
+		return
+	}
+	a, ok := c.cfg.Dist.Latest(archOf(r))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "没有该架构的 agent 二进制")
+		return
+	}
+	w.Header().Set("X-Checksum-SHA256", a.SHA256)
+	w.Header().Set("X-Agent-Version", a.Version)
+	w.Header().Set("Content-Type", "application/vnd.microsoft.portable-executable")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+agentdist.Filename(a.Version, a.Arch)+`"`)
+	http.ServeFile(w, r, a.Path)
 }
 
 type statusReq struct {

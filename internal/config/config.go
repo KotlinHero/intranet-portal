@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -30,6 +31,9 @@ type Config struct {
 	UplinkHost         string // A 的公网地址
 	UplinkPort         int    // A 的 ssh 端口
 	AuthorizedKeysPath string // portal 直接维护的 authorized_keys 路径；空则不同步
+	AgentDistDir       string // agent 二进制目录（自动更新用）
+	AgentUpdateMode    string // auto | hold
+	AgentMinSupported  string // 低于该版本的 agent 必须更新（仅提示）
 	PortMin            int    // 站点端口分配区间下界
 	PortMax            int    // 站点端口分配区间上界
 	Healthcheck        bool   // -healthcheck：自检后退出（给 distroless 的 HEALTHCHECK 用）
@@ -52,6 +56,9 @@ func Load(args []string, version string) (*Config, error) {
 		UplinkHost:         env("UPLINK_HOST", ""),
 		UplinkPort:         envInt("UPLINK_PORT", 22),
 		AuthorizedKeysPath: env("AUTHORIZED_KEYS_PATH", ""),
+		AgentDistDir:       env("AGENT_DIST_DIR", ""),
+		AgentUpdateMode:    strings.ToLower(env("AGENT_UPDATE_MODE", "auto")),
+		AgentMinSupported:  env("AGENT_MIN_SUPPORTED", ""),
 		PortMin:            envInt("PORT_MIN", sitesMinPort),
 		PortMax:            envInt("PORT_MAX", sitesMaxPort),
 		Version:            version,
@@ -70,6 +77,9 @@ func Load(args []string, version string) (*Config, error) {
 	fs.StringVar(&c.UplinkHost, "uplink-host", c.UplinkHost, "A 的公网地址")
 	fs.IntVar(&c.UplinkPort, "uplink-port", c.UplinkPort, "A 的 ssh 端口")
 	fs.StringVar(&c.AuthorizedKeysPath, "authorized-keys", c.AuthorizedKeysPath, "维护的 authorized_keys 路径（留空则不同步公钥）")
+	fs.StringVar(&c.AgentDistDir, "agent-dist", c.AgentDistDir, "agent 二进制目录（留空则用 <data>/agent）")
+	fs.StringVar(&c.AgentUpdateMode, "agent-update", c.AgentUpdateMode, "agent 自动更新开关：auto | hold")
+	fs.StringVar(&c.AgentMinSupported, "agent-min", c.AgentMinSupported, "agent 最低支持版本（仅下发给客户端）")
 	fs.IntVar(&c.PortMin, "port-min", c.PortMin, "站点端口区间下界")
 	fs.IntVar(&c.PortMax, "port-max", c.PortMax, "站点端口区间上界")
 	fs.BoolVar(&c.Healthcheck, "healthcheck", false, "自检后退出（供容器 HEALTHCHECK 使用）")
@@ -88,6 +98,12 @@ func Load(args []string, version string) (*Config, error) {
 	}
 	if c.PublicScheme != "http" && c.PublicScheme != "https" {
 		return nil, fmt.Errorf("public-scheme 只能是 http 或 https")
+	}
+	if c.AgentUpdateMode != "auto" && c.AgentUpdateMode != "hold" {
+		return nil, fmt.Errorf("agent-update 只能是 auto 或 hold")
+	}
+	if c.AgentDistDir == "" {
+		c.AgentDistDir = filepath.Join(c.DataDir, "agent")
 	}
 	if c.PortMin < 1024 || c.PortMax > 65535 || c.PortMax < c.PortMin {
 		return nil, fmt.Errorf("port-min/port-max 不合法: %d-%d", c.PortMin, c.PortMax)

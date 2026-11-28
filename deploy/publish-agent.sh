@@ -1,0 +1,32 @@
+#!/bin/bash
+# 发布新版本 agent 到门户（自动更新靠它）。
+#
+#   ./deploy/publish-agent.sh <agent-版本号>
+#
+# 前提：在 agent 仓库里已经 `make build`（产物 dist/intranet-agent.exe），
+# 且本脚本能 ssh 到 portal 所在机器。
+set -euo pipefail
+
+VERSION="${1:?用法: publish-agent.sh <version>，例如 0.3.1}"
+AGENT_REPO="${AGENT_REPO:-../intranet-agent}"
+ARCH="${ARCH:-amd64}"
+REMOTE="${REMOTE:-portal-host}"
+DATA_DIR="${DATA_DIR:-/opt/intranet-portal/data}"
+
+src="$AGENT_REPO/dist/intranet-agent.exe"
+[ -f "$src" ] || { echo "找不到 $src，先在 agent 仓库 make build"; exit 1; }
+
+name="intranet-agent-${VERSION}-windows-${ARCH}.exe"
+tmp=$(mktemp -d)
+cp "$src" "$tmp/$name"
+
+ssh "$REMOTE" "mkdir -p $DATA_DIR/agent"
+scp -q "$tmp/$name" "$REMOTE:$DATA_DIR/agent/$name"
+
+echo "已发布 $name"
+echo "校验:"
+ssh "$REMOTE" "ls -l $DATA_DIR/agent/ && sha256sum $DATA_DIR/agent/$name"
+echo
+echo "agent 会在下一个更新窗口（默认 02:00-05:00）自动升级；"
+echo "要立即生效：在 agent 机器上把 updateWindow 改成 always，或等窗口。"
+rm -rf "$tmp"

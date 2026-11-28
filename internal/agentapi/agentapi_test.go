@@ -2,6 +2,7 @@ package agentapi
 
 import (
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KotlinHero/intranet-portal/internal/agentdist"
 	"github.com/KotlinHero/intranet-portal/internal/agents"
 	"github.com/KotlinHero/intranet-portal/internal/sites"
 )
@@ -295,3 +297,112 @@ func TestDesiredWithoutUplinkIsServerError(t *testing.T) {
 }
 
 func itoa(v int64) string { return strconv.FormatInt(v, 10) }
+
+func TestManifestAndBinary(t *testing.T) {
+	distDir := t.TempDir()
+	payload := []byte("FAKE-AGENT-BINARY-0123456789")
+	if err := os.WriteFile(filepath.Join(distDir, agentdist.Filename("0.3.1", "amd64")), payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	e := newEnv(t, "")
+	e.ctrl.cfg.Dist = agentdist.New(distDir)
+	e.ctrl.cfg.UpdateMode = "auto"
+
+	res, body := e.get(t, "/api/agent/v1/manifest?arch=amd64", testToken)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("manifest 应 200，得到 %d", res.StatusCode)
+	}
+	if body["version"] != "0.3.1" || int64(body["size"].(float64)) != int64(len(payload)) {
+		t.Fatalf("manifest 内容不符: %v", body)
+	}
+	sum, ok := agentdist.New(distDir).Latest("amd64")
+	if !ok {
+		t.Fatal("应能读到产物")
+	}
+	if !strings.EqualFold(body["sha256"].(string), sum.SHA256) {
+		t.Fatalf("sha256 不符: %v != %s", body["sha256"], sum.SHA256)
+	}
+}
+
+func TestBinaryDownloadSupportsRangeAndChecksumHeader(t *testing.T) {
+	distDir := t.TempDir()
+	payload := []byte("0123456789abcdef")
+	if err := os.WriteFile(filepath.Join(distDir, agentdist.Filename("0.4.0", "amd64")), payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t, "")
+	e.ctrl.cfg.Dist = agentdist.New(distDir)
+
+	req, _ := http.NewRequest(http.MethodGet, e.srv.URL+"/api/agent/v1/binary?arch=amd64", nil)
+	req.Header.Set(HeaderToken, testToken)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("下载应 200，得到 %d", res.StatusCode)
+	}
+	if res.Header.Get("X-Checksum-SHA256") == "" {
+		t.Fatal("缺少 X-Checksum-SHA256 头")
+	}
+	got := make([]byte, len(payload))
+	_, _ = res.Body.Read(got)
+	if string(got) != string(payload) {
+		t.Fatalf("内容不符: %q", got)
+	}
+
+	// Range 续传
+	req2, _ := http.NewRequest(http.MethodGet, e.srv.URL+"/api/agent/v1/binary?arch=amd64", nil)
+	req2.Header.Set(HeaderToken, testToken)
+	req2.Header.Set("Range", "bytes=0-3")
+	res2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res2.Body.Close()
+	if res2.StatusCode != http.StatusPartialContent {
+		t.Fatalf("Range 请求应 206，得到 %d", res2.StatusCode)
+	}
+	part := make([]byte, 4)
+	_, _ = io.ReadFull(res2.Body, part)
+	if string(part) != "0123" {
+		t.Fatalf("分段内容不符: %q", part)
+	}
+}
+
+func TestDesiredIncludesUpdateOnlyWhenAuto(t *testing.T) {
+	distDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(distDir, agentdist.Filename("0.5.0", "amd64")), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	e := newEnv(t, "")
+	e.ctrl.cfg.Dist = agentdist.New(distDir)
+
+	e.ctrl.cfg.UpdateMode = "auto"
+	_, body := e.get(t, "/api/agent/desired?revision=0&arch=amd64", testToken)
+	agentBlock, ok := body["agent"].(map[string]any)
+	if !ok {
+		t.Fatalf("auto 模式应下发 agent 更新块: %v", body)
+	}
+	if agentBlock["targetVersion"] != "0.5.0" || agentBlock["downloadPath"] != "/api/agent/v1/binary?arch=amd64" {
+		t.Fatalf("更新块内容不符: %v", agentBlock)
+	}
+
+	e.ctrl.cfg.UpdateMode = "hold"
+	_, body = e.get(t, "/api/agent/desired?revision=0", testToken)
+	if _, ok := body["agent"]; ok {
+		t.Fatalf("hold 模式不应下发更新块: %v", body)
+	}
+}
+
+func TestManifestNotFoundWhenNoBinary(t *testing.T) {
+	e := newEnv(t, "")
+	e.ctrl.cfg.Dist = agentdist.New(t.TempDir())
+	res, _ := e.get(t, "/api/agent/v1/manifest?arch=amd64", testToken)
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("没有二进制应 404，得到 %d", res.StatusCode)
+	}
+}

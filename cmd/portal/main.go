@@ -19,6 +19,7 @@ import (
 
 	"github.com/KotlinHero/intranet-portal/internal/admin"
 	"github.com/KotlinHero/intranet-portal/internal/agentapi"
+	"github.com/KotlinHero/intranet-portal/internal/agentdist"
 	"github.com/KotlinHero/intranet-portal/internal/agents"
 	"github.com/KotlinHero/intranet-portal/internal/audit"
 	"github.com/KotlinHero/intranet-portal/internal/config"
@@ -87,6 +88,9 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		Token:              cfg.AgentToken,
 		Uplink:             agentapi.Uplink{User: cfg.UplinkUser, Host: cfg.UplinkHost, Port: cfg.UplinkPort},
 		AuthorizedKeysPath: cfg.AuthorizedKeysPath,
+		Dist:               agentdist.New(cfg.AgentDistDir),
+		UpdateMode:         cfg.AgentUpdateMode,
+		MinSupported:       cfg.AgentMinSupported,
 	}, store, reg, notifier, log)
 
 	ui := webui.Handler(cfg, store, checker, func(mux *http.ServeMux) {

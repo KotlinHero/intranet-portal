@@ -130,7 +130,28 @@ restrict,port-forwarding,command="/bin/false" ssh-ed25519 AAAA… intranet-agent
   "publicKey": "ssh-ed25519 AAAA… intranet-agent@3f9c21ab" }
 ```
 
-### `GET /api/agent/v1/binary?arch=amd64`（M3）
+### `GET /api/agent/v1/manifest?arch=amd64`（M3，已实现）
+
+```json
+{ "version": "0.3.1", "arch": "amd64", "size": 6641664,
+  "sha256": "6594c4…", "path": "/api/agent/v1/binary?arch=amd64" }
+```
+
+二进制放在 `<DATA_DIR>/agent/intranet-agent-<版本>-windows-<arch>.exe`，
+portal 按语义版本取每个架构最新的一个；拷入新文件立即生效，无需重启。
+
+### `GET /api/agent/v1/binary?arch=amd64`（M3，已实现）
+
+返回二进制，带 `X-Checksum-SHA256` / `X-Agent-Version` 头；支持 `Range` 续传（206）。
+
+`/desired` 里的 `agent` 块：
+
+```json
+"agent": { "targetVersion": "0.3.1", "downloadPath": "/api/agent/v1/binary?arch=amd64",
+           "sha256": "…", "size": 6641664, "minSupported": "0.2.0" }
+```
+
+`AGENT_UPDATE_MODE=hold` 时不下发此块。
 
 返回 agent 二进制，响应头 `X-Checksum-SHA256`；支持 `Range` 续传。接口版本代号固定为 `v1`，
 即使将来协议演进也要长期可用 —— 老 agent 靠它完成自我更新。
