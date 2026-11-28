@@ -118,3 +118,7 @@ go test ./...             # 单元测试：Location 改写、清单校验、原�
 
 M1 的界面已在真实浏览器里走通：新增站点 → 卡片出现（离线/端口未监听）→ 停用 →
 编辑（target 预填、slug 只读）→ 保存 → 删除（确认框）→ 空态。
+
+## License
+
+MIT —— 见 [LICENSE](LICENSE)。
