@@ -251,13 +251,15 @@ func TestRegisterWritesManagedBlockAndKeepsManualKeys(t *testing.T) {
 		}
 	}
 
-	if runtime.GOOS != "windows" { // Windows 上 os.Chmod 只映射只读位，做不了 0600
+	if runtime.GOOS != "windows" { // Windows 上 os.Chmod 只映射只读位
 		fi, err := os.Stat(keysPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if fi.Mode().Perm() != 0o600 {
-			t.Fatalf("authorized_keys 权限应为 0600，实际 %v", fi.Mode())
+		// 0644：文件里只有公钥；宿主机 sshd 以 tunnel 身份读，root:root 0600 会被拒。
+		// 注意不是 0666/0664 —— StrictModes 要求组/其他人不可写。
+		if perm := fi.Mode().Perm(); perm != 0o644 {
+			t.Fatalf("authorized_keys 权限应为 0644，实际 %v", fi.Mode())
 		}
 	}
 }
