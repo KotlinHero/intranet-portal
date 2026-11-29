@@ -22,6 +22,7 @@ import (
 	"github.com/KotlinHero/intranet-portal/internal/agentdist"
 	"github.com/KotlinHero/intranet-portal/internal/agents"
 	"github.com/KotlinHero/intranet-portal/internal/audit"
+	"github.com/KotlinHero/intranet-portal/internal/auth"
 	"github.com/KotlinHero/intranet-portal/internal/config"
 	"github.com/KotlinHero/intranet-portal/internal/probe"
 	"github.com/KotlinHero/intranet-portal/internal/proxy"
@@ -70,6 +71,20 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	}
 
 	handler := proxy.New(cfg, store, log, nil) // 先占位，构造完 UI 再回填
+
+	session := auth.New(auth.Config{
+		Password:     cfg.AuthPassword,
+		Secret:       cfg.AuthSessionSecret,
+		PortalHost:   cfg.PortalHost,
+		BaseDomain:   cfg.BaseDomain,
+		CookieDomain: cfg.AuthCookieDomain,
+		TTL:          cfg.AuthSessionTTL,
+		Secure:       cfg.PublicScheme == "https",
+	}, log)
+	if !session.Enabled() {
+		log.Warn("PORTAL_PASSWORD 为空：登录保护未启用（生产环境必须配置）")
+	}
+	handler.SetSession(session)
 
 	reg, err := agents.Open(filepath.Join(cfg.DataDir, "agents.json"))
 	if err != nil {

@@ -5,7 +5,7 @@
 **按域名反代 + 导航页 + 在线状态**。
 
 ```
-使用者 ──https──▶ Cloudflare(Access) ──▶ cloudflared ──▶ portal ──▶ 127.0.0.1:<port> ──ssh -R──▶ agent ──▶ 内网网站
+使用者 ──https──▶ Cloudflare ──▶ cloudflared ──▶ portal(密码登录) ──▶ 127.0.0.1:<port> ──ssh -R──▶ agent ──▶ 内网网站
 ```
 
 ## 当前进度
@@ -53,6 +53,10 @@ curl -si -H 'Host: demo.example.com' http://127.0.0.1:9000/demo/
 | `LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
 | `ADMIN_TOKEN` | 空 | 管理接口令牌；**为空则管理接口禁用（503）** |
 | `AGENT_TOKEN` | 空 | agent 接口令牌；**为空则 agent 接口禁用（503）** |
+| `PORTAL_PASSWORD` | 空 | 门户访问密码；**compose 里必填**。为空时登录保护不启用（启动会告警） |
+| `SESSION_SECRET` | 空 | 会话签名密钥；留空则由密码 + 门户域名派生 |
+| `AUTH_SESSION_TTL` | `168h` | 登录会话有效期 |
+| `AUTH_COOKIE_DOMAIN` | `.BASE_DOMAIN` | 会话 Cookie 作用域；local/IP 访问时留空 |
 | `UPLINK_USER` / `UPLINK_HOST` / `UPLINK_PORT` | `tunnel` / 空 / `22` | 下发给 agent 的 ssh 上行目标（A）；host 为空时 `/desired` 返回 500 |
 | `AUTHORIZED_KEYS_DIR` | `/home/tunnel/.ssh` | 宿主机上 tunnel 的 `.ssh` 目录；容器内挂到 `/home/tunnel/.ssh`，portal 在其中维护 `authorized_keys` 托管段 |
 | `AGENT_DIST_DIR` | `<data>/agent` | agent 二进制目录（自动更新用） |
@@ -80,6 +84,19 @@ sudo ./deploy/install.sh --with-backup-cron        # 需要 root：装每日 03:
 portal（root）只改其中的托管段 —— 不挂载的话 register 只会写进容器自己的只读层。
 
 cloudflared 侧只需要两条 ingress（见 `deploy/cloudflared-ingress.yml`）。
+
+## 登录保护
+
+门户**不依赖 Cloudflare Access**：自带一个密码登录页（服务端渲染，无前端依赖）。
+
+- 登录成功后下发 HMAC 签名的会话 Cookie（`HttpOnly` / `Secure` / `SameSite=Lax`），
+  默认作用域 `.<BASE_DOMAIN>`，因此**门户和所有站点子域共用一次登录**。
+- 未登录访问门户 → 跳 `/login`；访问站点子域 → 同样跳门户登录，登录后回原地址。
+- 豁免路径只有三个：`/healthz`（容器自检）、`/api/agent/*`（`AGENT_TOKEN`）、
+  `/api/admin/*`（`X-Admin-Token`），后两者 fail-closed。
+- 管理接口仍然要 `X-Admin-Token`（网页里的「管理令牌」），与登录密码是两层。
+- 同一 IP 15 分钟内失败 5 次 → 封 15 分钟；改 `PORTAL_PASSWORD` 或 `SESSION_SECRET` 会让所有会话立即失效。
+- 密码存在服务器 `.env`（600）；安装时随机生成，可用 `sudo grep PORTAL_PASSWORD /opt/intranet-portal/.env` 查看。
 
 ## 相关仓库与文档
 

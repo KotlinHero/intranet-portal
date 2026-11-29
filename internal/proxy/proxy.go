@@ -9,6 +9,7 @@
 package proxy
 
 import (
+	"encoding/json"
 	"fmt"
 	"html"
 	"log/slog"
@@ -20,16 +21,18 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/KotlinHero/intranet-portal/internal/auth"
 	"github.com/KotlinHero/intranet-portal/internal/config"
 	"github.com/KotlinHero/intranet-portal/internal/sites"
 )
 
 // Handler 实现 http.Handler。
 type Handler struct {
-	cfg    *config.Config
-	store  *sites.Store
-	log    *slog.Logger
-	portal http.Handler // 门户自身（UI + API + /healthz）
+	cfg     *config.Config
+	store   *sites.Store
+	log     *slog.Logger
+	portal  http.Handler     // 门户自身（UI + API + /healthz）
+	session *auth.Controller // 密码登录；nil 或未启用则不拦
 
 	mu    sync.Mutex
 	cache map[string]*httputil.ReverseProxy // key: slug|localPort
@@ -47,6 +50,19 @@ func (h *Handler) SetPortal(portal http.Handler) {
 	h.mu.Unlock()
 }
 
+// SetSession 注入密码登录控制器（先构造 handler 再注入，避免循环依赖）。
+func (h *Handler) SetSession(s *auth.Controller) {
+	h.mu.Lock()
+	h.session = s
+	h.mu.Unlock()
+}
+
+func (h *Handler) sessionOf() *auth.Controller {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.session
+}
+
 // Invalidate 清空代理缓存（清单变更后调用）。
 func (h *Handler) Invalidate() {
 	h.mu.Lock()
@@ -56,6 +72,26 @@ func (h *Handler) Invalidate() {
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host := normalizeHost(r.Host)
+
+	// 登录/登出只挂在门户域名上；站点子域由下面的 gate 统一跳到门户登录页。
+	if sess := h.sessionOf(); sess != nil && sess.Enabled() && host == h.cfg.PortalHost {
+		switch r.URL.Path {
+		case "/login":
+			sess.ServeLogin(w, r)
+			return
+		case "/logout":
+			sess.ServeLogout(w, r)
+			return
+		}
+	}
+
+	// 只对门户域名和合法站点子域拦截；未知/深层子域继续走 404，避免变成开放跳转。
+	if sess := h.sessionOf(); sess != nil && sess.Enabled() &&
+		(host == h.cfg.PortalHost || h.isSiteHost(host)) &&
+		!h.authExempt(r, host) && !sess.Authenticated(r) {
+		h.requireLogin(w, r, host)
+		return
+	}
 
 	switch {
 	case host == h.cfg.PortalHost:
@@ -79,6 +115,47 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.notFound(w, r)
 	}
+}
+
+// isSiteHost 判断 host 是否是合法的单层站点子域。
+func (h *Handler) isSiteHost(host string) bool {
+	if !strings.HasSuffix(host, "."+h.cfg.BaseDomain) {
+		return false
+	}
+	slug := strings.TrimSuffix(host, "."+h.cfg.BaseDomain)
+	return slug != "" && !strings.Contains(slug, ".")
+}
+
+// authExempt 返回不需要会话就能访问的路径。
+//   - /healthz：容器自检
+//   - /api/agent/*：有自己的 AGENT_TOKEN（fail-closed）
+//   - /api/admin/*：有自己的 X-Admin-Token（fail-closed），保留给脚本直接调用
+func (h *Handler) authExempt(r *http.Request, host string) bool {
+	if host != h.cfg.PortalHost {
+		return false
+	}
+	if r.URL.Path == "/healthz" {
+		return true
+	}
+	return strings.HasPrefix(r.URL.Path, "/api/agent/") ||
+		strings.HasPrefix(r.URL.Path, "/api/admin/")
+}
+
+// requireLogin 把浏览器跳到门户登录页；门户自己的 API 返回 401，避免前端拿到 HTML。
+func (h *Handler) requireLogin(w http.ResponseWriter, r *http.Request, host string) {
+	if host == h.cfg.PortalHost && strings.HasPrefix(r.URL.Path, "/api/") {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "需要登录"})
+		return
+	}
+	next := r.URL.RequestURI()
+	if host != h.cfg.PortalHost {
+		next = h.cfg.PublicScheme + "://" + host + r.URL.RequestURI()
+	}
+	target := h.cfg.PublicScheme + "://" + h.cfg.PortalHost + "/login?next=" + url.QueryEscape(next)
+	http.Redirect(w, r, target, http.StatusFound)
 }
 
 func (h *Handler) serveSite(w http.ResponseWriter, r *http.Request, host, slug string) {

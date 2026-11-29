@@ -129,7 +129,7 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
   "sites": [{ "slug": "demo", "state": "running", "since": "...", "lastError": null }] }
 ```
 
-**认证**：Cloudflare Access **Service Token**（`CF-Access-Client-Id` / `CF-Access-Client-Secret` 两个请求头），由 CF 边缘校验，portal 只额外校验一个 `X-Agent-Token`（防 CF 配置失误时的裸奔）。**不做 OAuth、不做登录页**。
+**认证**（2026-11-29 起，ADR-0003）：门户自带密码登录（`PORTAL_PASSWORD` → HMAC 会话 Cookie，作用域 `.<base-domain>`，**一次登录覆盖门户与所有站点子域**）。`/healthz`、`/api/agent/*`、`/api/admin/*` 豁免会话；agent 仍必须带 `X-Agent-Token`，管理接口仍要 `X-Admin-Token`。不做 OAuth/SSO。
 
 ## 6. 安全模型（必须写死在实现里）
 
@@ -366,7 +366,7 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
 | D7 | 客户端无 GUI，只有 CLI：`keygen/init/check/install/uninstall/status/logs` |
 | D8 | 认证：SSH 只用密钥；agent↔portal 用 CF Access Service Token + 本地 `X-Agent-Token` |
 | D9 | 密钥自动化：agent 生成密钥 → POST 公钥 → **portal 直接写 A 上 `/home/tunnel/.ssh/authorized_keys`** |
-| D10 | Access：`*.example.com` 通配应用 Allow 两个邮箱；`stack.`/`www.`/apex 各建 Bypass |
+| D10 | 认证：门户内置密码登录（PORTAL_PASSWORD，会话覆盖 `*.<base-domain>`）；agent 用 `X-Agent-Token`，可选叠加 CF Service Token |
 | D11 | 端口：portal 分配 `20000–29999`，落库固定；建站时检测冲突并顺延 |
 | D12 | 探活：portal 侧 TCP connect `127.0.0.1:<port>`，作为卡片状态真值 |
 | D13 | 隧道未就绪时 portal 返回"正在连接"页面并自动刷新，不返回 502 |

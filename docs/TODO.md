@@ -23,7 +23,7 @@
 | 2 | 构建并起容器（首次在 A 上 `build`，之后走镜像） | 我 | ✅ 2026-11-29 镜像 16.8MB；`compose ps` healthy；`-healthcheck` 0；公网 `/healthz` 200 |
 | 3 | cloudflared ingress：门户域名 + `*.example.com` → `127.0.0.1:9000`（替换现在 `demo → 40010` 那条） | 我 | 🟡 2026-11-29 已加 `intranet` + `*.` 规则并校验/重启；但 DNS 通配 A 仍直连源站导致 521，需先改 CNAME；`.env` 暂用 `nav` |
 | 4 | 重启 cloudflared（全站 2–5s 中断） | 我 | ✅ 2026-11-29 已重启；`opengym.*` 与裸域仍 200，cloudflared `Up` |
-| 5 | 配 Cloudflare Access：`intranet.example.com` Allow 两个邮箱；`/api/agent/*` 用 Service Token | 你（需 API Token）或给 token | 无痕窗口访问 `https://intranet.example.com` 要求登录 |
+| 5 | 启用门户密码登录（`PORTAL_PASSWORD`，替代 Cloudflare Access）；agent 仍用 `X-Agent-Token` | 我 | 无痕窗口访问 `https://intranet.example.com` 跳登录页；登录后门户与站点都可访问 |
 | 6 | 把通配 `*` A 记录改成指向 tunnel 的 CNAME（`<tunnel-id>.cfargotunnel.com`，橙色云） | 你/给 token | 随机子域与 `intranet` 不再 521，命中门户 |
 | 7 | 备份上定时任务（`deploy/backup.sh` + crontab） | 我 | ✅ 2026-11-29 `/etc/cron.d/intranet-portal-backup`（03:30）；手动跑出 `data-*.tar.gz` |
 
@@ -51,7 +51,7 @@
 
 | # | 假设 | 怎么验 | 不成立怎么办 |
 |---|---|---|---|
-| V1 | Cloudflare Access 支持通配主机，且更具体的主机（Bypass）优先 | 建 `*.example.com` + `stack.` Bypass 后用无痕窗口分别访问 | 退回"每站点建一个 Access 应用"（portal 用 CF API 自动建） |
+| V1 | ~~Cloudflare Access 通配主机~~ 已作废：改用门户内置登录（ADR-0003），站点子域与门户共用会话 | — | — |
 | V2 | 医院系统不需要 IE/ActiveX 插件 | 真实账号在 Chrome/Edge 走完登录 + 一个业务操作 | 该站点只能走"直连模式"（SOCKS），导航方案对它失效 |
 | V3 | Cloudflare 100s 响应上限不影响导出/长同步 | 实测一次大文件导出 | 为这类操作提供直连入口 |
 | V4 | Win7 的 Git Bash ssh 支持 `accept-new` / `ExitOnForwardFailure` / 多 `-R` | M2 已在本机 Git Bash 验证通过；B 机装机时再确认一次 | 降级参数或换 ssh 实现 |
@@ -87,7 +87,7 @@
 ## v1.0 完成定义（验收清单）
 
 - [ ] 互联网扫描 A：除 sshd（可选 443）外没有对内网开放的端口
-- [ ] `https://intranet.example.com` 需要 Cloudflare Access 登录才能打开
+- [ ] `https://intranet.example.com` 需要门户密码登录才能打开（未登录跳登录页）
 - [ ] 网页上新增一个内网网站 → **3 秒内**可从 `https://<slug>.example.com` 打开
 - [ ] B 机重启（不登录）后 1 分钟内所有隧道自动恢复
 - [ ] 拔网线 30 秒再插回：自动重连，门户卡片转绿

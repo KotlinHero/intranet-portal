@@ -30,6 +30,11 @@ services:
       ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN in .env}
       # agent 接口 + 上行目标
       AGENT_TOKEN: ${AGENT_TOKEN:?set AGENT_TOKEN in .env}
+      # 门户内置密码登录（替代 Cloudflare Access）
+      PORTAL_PASSWORD: ${PORTAL_PASSWORD:?set PORTAL_PASSWORD in .env}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      AUTH_SESSION_TTL: ${AUTH_SESSION_TTL:-168h}
+      AUTH_COOKIE_DOMAIN: ${AUTH_COOKIE_DOMAIN:-}
       UPLINK_USER: ${UPLINK_USER:-tunnel}
       UPLINK_HOST: ${UPLINK_HOST:?set UPLINK_HOST in .env}
       UPLINK_PORT: ${UPLINK_PORT:-22}

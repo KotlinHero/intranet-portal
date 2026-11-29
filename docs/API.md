@@ -3,9 +3,24 @@
 门户对外的 HTTP 接口。**契约以本文档为准**，agent 侧按此实现。
 
 - 门户自身域名：`intranet.example.com`
-- 认证（M2 起）：Cloudflare Access Service Token
-  （请求头 `CF-Access-Client-Id` / `CF-Access-Client-Secret`），由 CF 边缘校验。
+- 认证（2026-11-29 起）：门户密码登录（会话 Cookie）；`/healthz` 与 `/api/agent/*` 豁免。
+  agent 仍必须带 `X-Agent-Token`，可选再叠加 Cloudflare Access Service Token。
 - 所有响应都是 `application/json; charset=utf-8`。
+
+## 登录（门户与所有站点子域共用）
+
+除 `GET /healthz`、`/api/agent/*`（AGENT_TOKEN）和 `/api/admin/*`（X-Admin-Token）外，所有请求都需要会话 Cookie。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/login?next=...` | 登录页；`next` 只接受站内路径或 `*.<base-domain>` 的绝对地址 |
+| `POST` | `/login` | 表单 `password` + `next`；成功 302 + `Set-Cookie`，失败 401，限速时 429 |
+| `GET` | `/logout` | 清除会话，302 到 `/login` |
+
+- Cookie：`intranet_portal_session`，`HttpOnly` / `Secure` / `SameSite=Lax`，`Domain=.<base-domain>`，默认 7 天。
+- 未登录：门户页面和站点子域 → 302 到登录页；门户 `/api/*` → 401 JSON。
+- 同一 IP 15 分钟内失败 5 次 → 封 15 分钟；改 `PORTAL_PASSWORD` 或 `SESSION_SECRET` 会让所有会话失效。
+- 管理接口仍然要求 `X-Admin-Token`（网页里的「管理令牌」）。
 
 ## 已实现（M0）
 

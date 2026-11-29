@@ -8,7 +8,7 @@
 外加导航页、站点管理、agent 接口、二进制分发。
 
 ```
-使用者 → Cloudflare(Access) → cloudflared(host 网络) → portal(127.0.0.1:9000)
+使用者 → Cloudflare → cloudflared(host 网络) → portal(127.0.0.1:9000, 密码登录)
                                     → 127.0.0.1:<localPort> → ssh -R → agent → 内网网站
 ```
 
@@ -66,6 +66,9 @@ web/                 Vite + React + TS（产物写入 internal/webui/static）
 8. **写清单必须 bump `revision`** 并触发 `notifier.Bump()`，agent 的长轮询靠它。写文件用原子替换（temp + rename）。
 9. **长轮询语义**：不带 `wait` = 立即返回（首次同步要快）；带 `wait` 才挂起，上限 `LongPollMax`。
 10. **`authorized_keys` 只改托管段**（`# BEGIN intranet-portal managed` … `# END`），手工密钥必须保留。
+11. **门户和所有站点子域都受会话保护**（`PORTAL_PASSWORD`）：只有 `/healthz`、`/api/agent/*`
+    和 `/api/admin/*` 豁免。后两者分别用 `AGENT_TOKEN` / `X-Admin-Token` 把关（fail-closed），
+    不要给其他路径开豁免。
 
 ## 坑（都踩过）
 

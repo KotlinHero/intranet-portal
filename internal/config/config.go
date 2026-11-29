@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // 与 sites 包的默认端口区间保持一致（这里不 import sites，避免包依赖方向反过来）。
@@ -19,24 +20,28 @@ const (
 
 // Config 是 portal 的全部运行参数。
 type Config struct {
-	Listen             string // 例如 127.0.0.1:9000 —— 默认只绑回环
-	DataDir            string // sites.json 所在目录
-	BaseDomain         string // example.com
-	PortalHost         string // intranet.example.com
-	PublicScheme       string // https
-	LogLevel           string // debug | info | warn | error
-	AdminToken         string // 管理接口令牌；为空则管理接口禁用
-	AgentToken         string // agent 接口令牌；为空则 agent 接口禁用
-	UplinkUser         string // ssh 上行账号（A 上的 tunnel 用户）
-	UplinkHost         string // A 的公网地址
-	UplinkPort         int    // A 的 ssh 端口
-	AuthorizedKeysPath string // portal 直接维护的 authorized_keys 路径；空则不同步
-	AgentDistDir       string // agent 二进制目录（自动更新用）
-	AgentUpdateMode    string // auto | hold
-	AgentMinSupported  string // 低于该版本的 agent 必须更新（仅提示）
-	PortMin            int    // 站点端口分配区间下界
-	PortMax            int    // 站点端口分配区间上界
-	Healthcheck        bool   // -healthcheck：自检后退出（给 distroless 的 HEALTHCHECK 用）
+	Listen             string        // 例如 127.0.0.1:9000 —— 默认只绑回环
+	DataDir            string        // sites.json 所在目录
+	BaseDomain         string        // example.com
+	PortalHost         string        // intranet.example.com
+	PublicScheme       string        // https
+	LogLevel           string        // debug | info | warn | error
+	AdminToken         string        // 管理接口令牌；为空则管理接口禁用
+	AgentToken         string        // agent 接口令牌；为空则 agent 接口禁用
+	UplinkUser         string        // ssh 上行账号（A 上的 tunnel 用户）
+	UplinkHost         string        // A 的公网地址
+	UplinkPort         int           // A 的 ssh 端口
+	AuthorizedKeysPath string        // portal 直接维护的 authorized_keys 路径；空则不同步
+	AgentDistDir       string        // agent 二进制目录（自动更新用）
+	AgentUpdateMode    string        // auto | hold
+	AgentMinSupported  string        // 低于该版本的 agent 必须更新（仅提示）
+	AuthPassword       string        // PORTAL_PASSWORD；空则登录保护不启用
+	AuthSessionSecret  string        // SESSION_SECRET；空则由密码派生会话密钥
+	AuthSessionTTL     time.Duration // AUTH_SESSION_TTL，默认 168h
+	AuthCookieDomain   string        // AUTH_COOKIE_DOMAIN；空则用 ".<BaseDomain>"
+	PortMin            int           // 站点端口分配区间下界
+	PortMax            int           // 站点端口分配区间上界
+	Healthcheck        bool          // -healthcheck：自检后退出（给 distroless 的 HEALTHCHECK 用）
 	ShowVersion        bool
 	Version            string
 }
@@ -59,6 +64,10 @@ func Load(args []string, version string) (*Config, error) {
 		AgentDistDir:       env("AGENT_DIST_DIR", ""),
 		AgentUpdateMode:    strings.ToLower(env("AGENT_UPDATE_MODE", "auto")),
 		AgentMinSupported:  env("AGENT_MIN_SUPPORTED", ""),
+		AuthPassword:       env("PORTAL_PASSWORD", ""),
+		AuthSessionSecret:  env("SESSION_SECRET", ""),
+		AuthSessionTTL:     7 * 24 * time.Hour,
+		AuthCookieDomain:   env("AUTH_COOKIE_DOMAIN", ""),
 		PortMin:            envInt("PORT_MIN", sitesMinPort),
 		PortMax:            envInt("PORT_MAX", sitesMaxPort),
 		Version:            version,
@@ -102,6 +111,14 @@ func Load(args []string, version string) (*Config, error) {
 	if c.AgentUpdateMode != "auto" && c.AgentUpdateMode != "hold" {
 		return nil, fmt.Errorf("agent-update 只能是 auto 或 hold")
 	}
+	if v := env("AUTH_SESSION_TTL", ""); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("AUTH_SESSION_TTL 不合法: %q", v)
+		}
+		c.AuthSessionTTL = d
+	}
+	c.AuthCookieDomain = strings.TrimSpace(c.AuthCookieDomain)
 	if c.AgentDistDir == "" {
 		c.AgentDistDir = filepath.Join(c.DataDir, "agent")
 	}

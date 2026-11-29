@@ -157,6 +157,13 @@ if [[ -f "$ENV_FILE" ]]; then
     fi
     AUTHORIZED_KEYS_DIR="$env_keys"
   fi
+  # 老 .env 没有登录密码：补生成，不覆盖已有值。
+  for k in PORTAL_PASSWORD SESSION_SECRET; do
+    if [[ -z "$(env_get "$k")" ]]; then
+      say "补充 $k 到 .env"
+      if [[ $DRY_RUN -eq 0 ]]; then printf '\n%s=%s\n' "$k" "$(new_token)" >>"$ENV_FILE"; fi
+    fi
+  done
 else
   [[ -n "$UPLINK_HOST" ]] || die "首次安装需要 --uplink-host（A 的公网 IP/域名）"
   [[ -n "$BASE_DOMAIN" ]] || die "首次安装需要 --base-domain（例如 example.com）"
@@ -171,6 +178,10 @@ BASE_DOMAIN=$BASE_DOMAIN
 PORTAL_HOST=$PORTAL_HOST
 ADMIN_TOKEN=$(new_token)
 AGENT_TOKEN=$(new_token)
+PORTAL_PASSWORD=$(new_token)
+SESSION_SECRET=$(new_token)
+AUTH_SESSION_TTL=168h
+AUTH_COOKIE_DOMAIN=
 UPLINK_USER=tunnel
 UPLINK_HOST=$UPLINK_HOST
 UPLINK_PORT=22
