@@ -25,6 +25,7 @@ CRON_FILE="${CRON_FILE:-/etc/cron.d/intranet-portal-backup}"
 
 say()  { printf '==> %s\n' "$*"; }
 note() { printf '     %s\n' "$*"; }
+warn() { printf '\033[33m警告\033[0m: %s\n' "$*" >&2; }
 die()  { printf '\033[31m错误\033[0m: %s\n' "$*" >&2; exit 1; }
 run()  {
   if [[ $DRY_RUN -eq 1 ]]; then
@@ -195,6 +196,28 @@ LOG_LEVEL=info
 EOF
     chmod 600 "$ENV_FILE"
     umask 022
+  fi
+fi
+
+say "收集 A 的 SSH host key（供 agent 写 known_hosts，避免 TOFU）"
+HOST_KEYS_FILE="$DEPLOY_DIR/data/uplink_host_keys"
+if [[ $DRY_RUN -eq 1 ]]; then
+  note "[dry-run] 从 /etc/ssh/ssh_host_*_key.pub 收集 host key 到 $HOST_KEYS_FILE"
+else
+  mkdir -p "$DEPLOY_DIR/data"
+  if [[ ! -s "$HOST_KEYS_FILE" ]]; then
+    : >"$HOST_KEYS_FILE"
+    for f in /etc/ssh/ssh_host_ed25519_key.pub /etc/ssh/ssh_host_ecdsa_key.pub /etc/ssh/ssh_host_rsa_key.pub; do
+      [[ -r "$f" ]] && cat "$f" >>"$HOST_KEYS_FILE"
+    done
+    chmod 644 "$HOST_KEYS_FILE"
+    if [[ -s "$HOST_KEYS_FILE" ]]; then
+      say "已写入 $(wc -l <"$HOST_KEYS_FILE") 个 host key：$HOST_KEYS_FILE"
+    else
+      warn "没有找到 /etc/ssh/ssh_host_*_key.pub；agent 首次连接会 TOFU。可手工把 A 的公钥放到 $HOST_KEYS_FILE 后重启容器"
+    fi
+  else
+    say "沿用已有 $HOST_KEYS_FILE"
   fi
 fi
 

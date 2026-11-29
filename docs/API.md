@@ -104,7 +104,8 @@ agent 轮询/长轮询的期望状态。
 ```json
 {
   "revision": 12,
-  "uplink": { "host": "203.0.113.10", "port": 22, "user": "tunnel" },
+  "uplink": { "host": "203.0.113.10", "port": 22, "user": "tunnel",
+              "hostKeys": ["ssh-ed25519 AAAA… comment"] },
   "sites": [
     { "slug": "demo", "name": "某内网业务系统",
       "localPort": 20011, "target": "192.168.1.10:8080", "entryPath": "/demo/index.html" }
@@ -119,6 +120,11 @@ agent 轮询/长轮询的期望状态。
 隧道启动延迟从 30s 降到 <1s。
 
 只下发 `enabled: true` 的站点；`localPort` 由 portal 分配，agent 只负责在 A 上绑这个端口。
+
+`uplink.hostKeys` 是 A 的 SSH host key（来自 `UPLINK_HOST_KEYS` / `data/uplink_host_keys`），
+agent 写进 `known_hosts` 后严格校验；为空时 agent 首次连接按 TOFU 记录。老 agent 会忽略该字段。
+
+`?arch=386|amd64` 决定自动更新下发哪个架构；不传默认 `amd64`（32 位 agent 必须带 `arch=386`）。
 
 ### `POST /api/agent/status`（M2，已实现）
 

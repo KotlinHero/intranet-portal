@@ -203,7 +203,7 @@ oa.example.com {
 | **A 上端口冲撞** | 两个站点 hash 到同一端口 | 注册时 A 侧检查 `/etc/tunnel/sites.d` 是否已占用，冲突则顺延并在返回里告知 |
 | **证书** | 通配证书需要 DNS-01 + 对应插件 | 也可以让 Caddy 逐子域 HTTP-01 自动签发（站点少，够用） |
 | **B 断线时导航仍在** | 卡片显示在线但打不开 | 在线状态用 A 侧真实探活，不用 B 心跳 |
-| **Win7 侧的 SSH 版本** | Git Bash 的 OpenSSH 支持 `-R` 多路、`BatchMode`、`ExitOnForwardFailure`；**不支持**可靠的控制套接字（`-O forward` 动态加转发） | 增删站点时**重连一次**（1 秒中断），不要指望动态加转发 |
+| **Win7 侧的 SSH 版本** | 现默认 native（`x/crypto/ssh`），不再依赖 Git Bash；external 回退才用 Git Bash 的 OpenSSH（2.46.2 是最后支持 Win7 的版本） | 增删站点时**重连一次**（1 秒中断），不要指望动态加转发 |
 
 ---
 

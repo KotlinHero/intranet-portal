@@ -101,7 +101,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	adminCtl := admin.New(store, al, cfg.AdminToken, onChange, log)
 	agentCtl := agentapi.New(agentapi.Config{
 		Token:              cfg.AgentToken,
-		Uplink:             agentapi.Uplink{User: cfg.UplinkUser, Host: cfg.UplinkHost, Port: cfg.UplinkPort},
+		Uplink:             agentapi.Uplink{User: cfg.UplinkUser, Host: cfg.UplinkHost, Port: cfg.UplinkPort, HostKeys: cfg.UplinkHostKeys},
 		AuthorizedKeysPath: cfg.AuthorizedKeysPath,
 		Dist:               agentdist.New(cfg.AgentDistDir),
 		UpdateMode:         cfg.AgentUpdateMode,

@@ -58,6 +58,7 @@ curl -si -H 'Host: demo.example.com' http://127.0.0.1:9000/demo/
 | `AUTH_SESSION_TTL` | `168h` | 登录会话有效期 |
 | `AUTH_COOKIE_DOMAIN` | `.BASE_DOMAIN` | 会话 Cookie 作用域；local/IP 访问时留空 |
 | `UPLINK_USER` / `UPLINK_HOST` / `UPLINK_PORT` | `tunnel` / 空 / `22` | 下发给 agent 的 ssh 上行目标（A）；host 为空时 `/desired` 返回 500 |
+| `UPLINK_HOST_KEYS` / `UPLINK_HOST_KEYS_FILE` | 空 / `<data>/uplink_host_keys` | A 的 SSH host key，随 `desired` 下发给 agent 写 `known_hosts`（避免 TOFU）；install.sh 会从 `/etc/ssh/ssh_host_*_key.pub` 自动收集到该文件 |
 | `AUTHORIZED_KEYS_DIR` | `/home/tunnel/.ssh` | 宿主机上 tunnel 的 `.ssh` 目录；容器内挂到 `/home/tunnel/.ssh`，portal 在其中维护 `authorized_keys` 托管段 |
 | `AGENT_DIST_DIR` | `<data>/agent` | agent 二进制目录（自动更新用） |
 | `AGENT_UPDATE_MODE` | `auto` | `auto` 下发更新 / `hold` 暂停全部自动更新 |
@@ -83,6 +84,9 @@ sudo ./deploy/install.sh --with-backup-cron        # 需要 root：装每日 03:
 `authorized_keys` 通过 `${AUTHORIZED_KEYS_DIR}`（默认 `/home/tunnel/.ssh`）挂进容器，
 portal（root）只改其中的托管段 —— 不挂载的话 register 只会写进容器自己的只读层。
 
+A 的 SSH host key 由 `data/uplink_host_keys`（或 `UPLINK_HOST_KEYS`）提供，portal 启动时读取；
+改完这个文件要 `docker compose restart portal`（或重跑 `deploy/install.sh`）才生效。
+
 cloudflared 侧只需要两条 ingress（见 `deploy/cloudflared-ingress.yml`）。
 
 ## 登录保护
@@ -100,7 +104,7 @@ cloudflared 侧只需要两条 ingress（见 `deploy/cloudflared-ingress.yml`）
 
 ## 相关仓库与文档
 
-- 客户端：`intranet-agent`（Win7 上的常驻服务，Go 1.20 单 exe，无 GUI）
+- 客户端：`intranet-agent`（Win7 上的常驻服务，Go 1.20 单 exe，无 GUI；默认进程内 SSH，不依赖 Git for Windows）
 - 文档索引：`docs/README.md` —— 系统设计、场景复盘、ADR、API 契约、运维记录
 - **未完成事项**：`docs/TODO.md`（上线步骤 / 安全收口 / 待验证假设 / 技术债 / v1.0 验收清单）
 - 仓库内的 agent/人协作约定：`AGENTS.md`
@@ -118,8 +122,9 @@ cloudflared 侧只需要两条 ingress（见 `deploy/cloudflared-ingress.yml`）
 ## 发布新版本 agent
 
 ```bash
-# 在 agent 仓库：make build（产物 dist/intranet-agent.exe）
-./deploy/publish-agent.sh 0.3.1
+# 在 agent 仓库：make build（amd64）/ make build386（32 位）
+./deploy/publish-agent.sh 0.3.1            # amd64
+ARCH=386 ./deploy/publish-agent.sh 0.3.1   # 32 位 Win7 也要发
 ```
 
 portal 扫描 `data/agent/` 后自动下发；agent 在下一个更新窗口（默认 02:00–05:00）
