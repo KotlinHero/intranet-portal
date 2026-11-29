@@ -356,7 +356,10 @@ func (c *Controller) syncAuthorizedKeys() error {
 	}
 	out += block.String()
 
-	return writeFileAtomic(c.cfg.AuthorizedKeysPath, []byte(out), 0o600)
+	// 0o644 + 属主对齐目录属主：sshd 是以 tunnel 身份去读这个文件的，
+	// root:root 0600 会让它直接报 "Could not open ... Permission denied"，
+	// 表现为 agent 侧 "unable to authenticate ... [none publickey]"。
+	return writeFileAtomic(c.cfg.AuthorizedKeysPath, []byte(out), 0o644)
 }
 
 func validPublicKey(key string) bool {
@@ -407,6 +410,13 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	}
 	if err := os.Chmod(name, perm); err != nil {
 		return err
+	}
+	// 临时文件是 root 创建的；宿主机上 sshd 用 tunnel 身份读不到 root:root 的文件，
+	// 所以把属主/属组对齐到目录（安装脚本会把目录 chown 给 tunnel）。
+	if di, err := os.Stat(dir); err == nil {
+		if err := chownLike(name, di); err != nil {
+			return fmt.Errorf("调整 %s 的属主失败: %w", name, err)
+		}
 	}
 	return os.Rename(name, path)
 }

@@ -15,6 +15,9 @@ export type Site = {
   agentId?: string;
   enabled: boolean;
   status: ProbeStatus;
+  // agent 自己上报的隧道状态（探活只能看出"端口没监听"，原因在这里）
+  agentState?: string;
+  agentError?: string;
 };
 
 export type SitesResponse = {

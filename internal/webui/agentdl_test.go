@@ -249,3 +249,63 @@ func TestHumanSizeAndAgo(t *testing.T) {
 		}
 	}
 }
+
+// 探活只能报"端口未监听"；真正的原因（SSH 认证失败等）来自 agent 上报，
+// 必须透到 /api/sites，否则用户在网页上只能看到一个笼统的红点。
+func TestSitesCarriesAgentReportedState(t *testing.T) {
+	dir := t.TempDir()
+	store, err := sites.Open(filepath.Join(dir, "sites.json"), 20000, 29999)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save([]sites.Site{{
+		Slug: "gwxt", Name: "内网系统", Target: "192.168.2.122:8081",
+		EntryPath: "/lsehr/index.html", LocalPort: 20000, Enabled: true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := agents.Open(filepath.Join(dir, "agents.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.SetStatus(agents.Status{
+		AgentID: "aaaaaaaa", Version: "0.4.9", SSHOK: false,
+		Sites: []agents.SiteStatus{{
+			Slug: "gwxt", State: "degraded",
+			LastError: "SSH 握手/认证失败: ssh: unable to authenticate",
+		}},
+	})
+
+	cfg := &config.Config{
+		PortalHost: "intranet.example.com", BaseDomain: "example.com",
+		PublicScheme: "https", Version: "test",
+	}
+	h := Handler(cfg, store, probe.New(time.Second, time.Second),
+		Options{Agents: reg}, nil)
+
+	rr := get(h, "/api/sites")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("/api/sites = %d", rr.Code)
+	}
+	var body struct {
+		Sites []struct {
+			Slug       string `json:"slug"`
+			AgentState string `json:"agentState"`
+			AgentError string `json:"agentError"`
+		} `json:"sites"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("解析失败: %v\n%s", err, rr.Body.String())
+	}
+	if len(body.Sites) != 1 {
+		t.Fatalf("应返回 1 条，得到 %d", len(body.Sites))
+	}
+	got := body.Sites[0]
+	if got.AgentState != "degraded" {
+		t.Errorf("agentState = %q", got.AgentState)
+	}
+	if !strings.Contains(got.AgentError, "unable to authenticate") {
+		t.Errorf("agentError = %q", got.AgentError)
+	}
+}

@@ -95,6 +95,11 @@ deploy/ci-setup-a.sh       A 侧一次性配置：deploy 用户 + 强制命令 +
 - **`ci-deploy.sh` / `ci-agent-receive.sh` 装到 `/usr/local/bin` 后不随仓库更新**：这是有意为之
   （sudoers 只放行两个固定绝对路径，合并进来的代码不能改 root 侧脚本）。改了它们必须重跑
   `deploy/ci-setup-a.sh`，否则 A 上跑的还是旧逻辑。
+- **`authorized_keys` 的属主/权限会让 sshd 直接拒绝认证**：portal 在容器里以 root 写这个文件，
+  而宿主机 sshd 是以 `tunnel` 身份读的 —— root:root 0600 会让它报
+  `Could not open user 'tunnel' authorized keys: Permission denied`，agent 那边只看到
+  `unable to authenticate ... [none publickey]`。现在写成 0644 并把属主对齐目录（tunnel），
+  测试 `TestAuthorizedKeysIsReadableBySSHD` 钉住权限位。
 - **`docker compose up -d` 不保证换上新镜像**：镜像 tag 一直是 `:latest`，配置没变时
   Compose 判定"无需变更"，容器继续跑旧镜像（实测：构建成功、`StartedAt` 没变）。
   `deploy/ci-deploy.sh` 因此在部署后比对镜像 ID，不一致就 `--force-recreate` 并重新等健康检查。

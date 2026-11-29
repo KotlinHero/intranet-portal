@@ -73,7 +73,22 @@ func Handler(cfg *config.Config, store *sites.Store, checker *probe.Checker, opt
 			AgentID  string       `json:"agentId,omitempty"`
 			Enabled  bool         `json:"enabled"`
 			Status   probe.Status `json:"status"`
+			// agent 自己上报的隧道状态：探活只会说"端口未监听"，
+			// 而真正的原因（SSH 认证失败、内网不可达）在 agent 那边。
+			AgentState string `json:"agentState,omitempty"`
+			AgentError string `json:"agentError,omitempty"`
 		}
+
+		// slug → agent 上报的状态（同一 slug 多台 agent 时以最后遍历到的为准）
+		reported := map[string]agents.SiteStatus{}
+		if opts.Agents != nil {
+			for _, st := range opts.Agents.AllStatus() {
+				for _, rs := range st.Sites {
+					reported[rs.Slug] = rs
+				}
+			}
+		}
+
 		list := store.List()
 		out := make([]item, 0, len(list))
 		for _, s := range list {
@@ -86,9 +101,11 @@ func Handler(cfg *config.Config, store *sites.Store, checker *probe.Checker, opt
 			if s.Enabled {
 				st = checker.Get(s.LocalPort)
 			}
+			rs := reported[s.Slug]
 			out = append(out, item{
 				Slug: s.Slug, Name: s.Name, URL: base, EntryURL: entry,
 				AgentID: s.AgentID, Enabled: s.Enabled, Status: st,
+				AgentState: rs.State, AgentError: rs.LastError,
 			})
 		}
 		w.Header().Set("Cache-Control", "no-store")
