@@ -3,6 +3,7 @@ package proxy
 import (
 	"net/http"
 	"testing"
+	"time"
 )
 
 func TestRewriteLocation(t *testing.T) {
@@ -46,5 +47,31 @@ func TestNormalizeHost(t *testing.T) {
 		if got := normalizeHost(in); got != want {
 			t.Fatalf("normalizeHost(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// 站点机的隧道是 SSH 之上的：新建一次上游连接要 0.4–4.8 秒，复用热连接只要 50ms。
+// Go 的默认 MaxIdleConnsPerHost 是 2，浏览器并发 6 条时会有 4 条每次请求都重连 ——
+// 这条测试就是防止有人把 Transport 改回默认值。
+func TestUpstreamTransportKeepsConnectionsWarm(t *testing.T) {
+	h := testHandler(t, "")
+	site, ok := h.store.BySlug("demo")
+	if !ok {
+		t.Fatal("测试装置里应该有 demo 站点")
+	}
+	rp := h.proxyFor(site)
+
+	tr, ok := rp.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		t.Fatalf("反代必须使用自定义 Transport（否则走 http.DefaultTransport，每 host 只留 2 条空闲连接）")
+	}
+	if tr.MaxIdleConnsPerHost < 16 {
+		t.Fatalf("MaxIdleConnsPerHost = %d，太小：隧道连接很贵，必须保持在几十条", tr.MaxIdleConnsPerHost)
+	}
+	if tr.IdleConnTimeout < 60*time.Second {
+		t.Fatalf("IdleConnTimeout = %v，太短：会把热连接丢掉", tr.IdleConnTimeout)
+	}
+	if !tr.DisableCompression {
+		t.Error("DisableCompression 应为 true：压缩交给上游/Cloudflare，代理端不重复处理")
 	}
 }

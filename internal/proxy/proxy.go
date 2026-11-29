@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/KotlinHero/intranet-portal/internal/auth"
 	"github.com/KotlinHero/intranet-portal/internal/config"
@@ -193,6 +194,23 @@ func (h *Handler) proxyFor(site sites.Site) *httputil.ReverseProxy {
 	return p
 }
 
+// upstreamTransport 是所有站点共用的上游 Transport（按 host:port 各自池化）。
+//
+// MaxIdleConnsPerHost 必须调大：Go 默认只有 2。每条到站点机的连接都建立在 SSH 之上，
+// 新建一次 = 一次 SSH channel + agent 拨内网 target，实测 0.4–4.8 秒；复用热连接只要
+// 50 毫秒。浏览器打开一个页面会并发 6 条，默认值会让其中 4 条每次请求都重连、用完即弃
+// —— 这就是"换成门户反代之后明显变慢"的根因（同一台机器、同一条隧道，只是中间多了一跳）。
+var upstreamTransport = &http.Transport{
+	Proxy:               nil,
+	DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+	MaxIdleConns:        512,
+	MaxIdleConnsPerHost: 64,
+	IdleConnTimeout:     120 * time.Second,
+	// 压缩交给上游/Cloudflare：代理端不要再解压一遍再原样发出去。
+	DisableCompression:    true,
+	ExpectContinueTimeout: 1 * time.Second,
+}
+
 func (h *Handler) build(site sites.Site) *httputil.ReverseProxy {
 	upstream := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(site.LocalPort))}
 	publicHost := site.Slug + "." + h.cfg.BaseDomain
@@ -224,6 +242,7 @@ func (h *Handler) build(site sites.Site) *httputil.ReverseProxy {
 			h.renderPage(w, r, http.StatusServiceUnavailable, site.Name,
 				"内网站点暂时不可达，正在重试…")
 		},
+		Transport:     upstreamTransport,
 		FlushInterval: -1, // 流式透传（SSE / 大文件导出）
 	}
 }
