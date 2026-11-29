@@ -266,9 +266,8 @@ cat <<EOF
   令牌     : 见 $ENV_FILE（权限 600，不要提交或外传）
 
 下一步（P0 剩余、需人工决策）：
-  1. cloudflared ingress 增加 intranet.* 与 *.BASE_DOMAIN → 127.0.0.1:9000，重启 cloudflared；
-     片段见 $DEPLOY_DIR/deploy/cloudflared-ingress.yml
-  2. Cloudflare Access：给门户域名加 Allow；/api/agent/* 用 Service Token
-  3. 云厂商安全组关掉隧道端口；确认 sshd GatewayPorts no
-  4. agent 侧用 .env 里的 AGENT_TOKEN + UPLINK_HOST 初始化
+  1. cloudflared ingress：门户域名 + *.BASE_DOMAIN → 127.0.0.1:9000
+  2. 登录密码见 $ENV_FILE 的 PORTAL_PASSWORD（会话默认 7 天；改密码会让所有会话失效）
+  3. agent 侧用 .env 里的 AGENT_TOKEN + UPLINK_HOST 初始化
+  4. 云厂商安全组 / sshd 收口见 $DEPLOY_DIR/docs/TODO.md 的 P1
 EOF

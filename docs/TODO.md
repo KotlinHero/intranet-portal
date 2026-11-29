@@ -11,7 +11,7 @@
 | M1 | React 导航页 + 网页增删站点 + 端口分配 + 审计 | ✅ |
 | M2 | agent 接口（长轮询/状态/公钥登记）+ 客户端调和循环 | ✅ |
 | M3 | 自动更新 + 备份/发布脚本 | ✅ 代码完成 |
-| **上线** | 门户部署、ingress 切换、B 机安装、安全收口 | 🟡 **进行中**：门户已部署，Access/ingress/安全收口待做 |
+| **上线** | 门户部署、ingress 切换、B 机安装、安全收口 | 🟡 **进行中**：门户+密码登录已上线；B 机/agent 与安全组待做 |
 
 ---
 
@@ -21,10 +21,10 @@
 |---|---|---|---|
 | 1 | A 上建 `/opt/intranet-portal/{docker-compose.yml,.env,data/}`，`.env` 填 `ADMIN_TOKEN`/`AGENT_TOKEN`/`UPLINK_HOST`/`AUTHORIZED_KEYS_DIR`（可用 `deploy/install.sh`） | 我 | ✅ 2026-11-29 用 install.sh 完成；`docker compose config` 通过 |
 | 2 | 构建并起容器（首次在 A 上 `build`，之后走镜像） | 我 | ✅ 2026-11-29 镜像 16.8MB；`compose ps` healthy；`-healthcheck` 0；公网 `/healthz` 200 |
-| 3 | cloudflared ingress：门户域名 + `*.example.com` → `127.0.0.1:9000`（替换现在 `demo → 40010` 那条） | 我 | 🟡 2026-11-29 已加 `intranet` + `*.` 规则并校验/重启；但 DNS 通配 A 仍直连源站导致 521，需先改 CNAME；`.env` 暂用 `nav` |
+| 3 | cloudflared ingress：门户域名 + `*.example.com` → `127.0.0.1:9000`（替换现在 `demo → 40010` 那条） | 我 | ✅ 2026-11-29 已加 `intranet` + `*.` 规则；DNS 通配改 Tunnel；`intranet` 可访问 |
 | 4 | 重启 cloudflared（全站 2–5s 中断） | 我 | ✅ 2026-11-29 已重启；`opengym.*` 与裸域仍 200，cloudflared `Up` |
-| 5 | 启用门户密码登录（`PORTAL_PASSWORD`，替代 Cloudflare Access）；agent 仍用 `X-Agent-Token` | 我 | 无痕窗口访问 `https://intranet.example.com` 跳登录页；登录后门户与站点都可访问 |
-| 6 | 把通配 `*` A 记录改成指向 tunnel 的 CNAME（`<tunnel-id>.cfargotunnel.com`，橙色云） | 你/给 token | 随机子域与 `intranet` 不再 521，命中门户 |
+| 5 | 启用门户密码登录（`PORTAL_PASSWORD`，替代 Cloudflare Access）；agent 仍用 `X-Agent-Token` | 我 | ✅ 2026-11-29 已部署；未登录 302、错密码 401、登录后门户/API 200；HTTPS 会话实测通过 |
+| 6 | 把通配 `*` A 记录改成指向 tunnel 的 CNAME（`<tunnel-id>.cfargotunnel.com`，橙色云） | 你/给 token | ✅ 2026-11-29 已在控制台改成 Tunnel 记录；随机子域不再 521 |
 | 7 | 备份上定时任务（`deploy/backup.sh` + crontab） | 我 | ✅ 2026-11-29 `/etc/cron.d/intranet-portal-backup`（03:30）；手动跑出 `data-*.tar.gz` |
 
 ## P1 安全收口（A 服务器）
@@ -87,7 +87,7 @@
 ## v1.0 完成定义（验收清单）
 
 - [ ] 互联网扫描 A：除 sshd（可选 443）外没有对内网开放的端口
-- [ ] `https://intranet.example.com` 需要门户密码登录才能打开（未登录跳登录页）
+- [x] `https://intranet.example.com` 需要门户密码登录才能打开（未登录跳登录页）
 - [ ] 网页上新增一个内网网站 → **3 秒内**可从 `https://<slug>.example.com` 打开
 - [ ] B 机重启（不登录）后 1 分钟内所有隧道自动恢复
 - [ ] 拔网线 30 秒再插回：自动重连，门户卡片转绿

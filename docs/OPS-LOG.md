@@ -124,4 +124,10 @@
 - P1 已做：`GatewayPorts no`、`PasswordAuthentication no`、`PermitRootLogin prohibit-password`
   （drop-in `10-portal-hardening.conf`）；实测密钥可登录、密码被拒。fail2ban sshd jail 启动
   （bantime 1h / findtime 10m / maxretry 5），启动时封了 2 个爆破 IP。
-- 未做：Cloudflare Access、DNS 通配 CNAME、安全组 40010（见 `TODO.md` P0/P1）。
+- **门户内置登录（替代 Cloudflare Access，ADR-0003）**：新增 `/login`；`.env` 生成
+  `PORTAL_PASSWORD`/`SESSION_SECRET`（600）。会话 Cookie `intranet_portal_session`（HttpOnly/Secure/Lax，
+  Domain=`.<base-domain>`，7 天）覆盖门户与所有站点子域；豁免 `/healthz`、`/api/agent/*`、`/api/admin/*`。
+- 门户域名切到 `intranet.<base-domain>`；`nav.<base-domain>` 未登录会跳 intranet 登录（登录后 404）。
+- 实测：未登录 302、错密码 401、正确密码 302 + Cookie、门户/`/api/sites` 200、logout 302；
+  `opengym` 与裸域仍 200。
+- 未做：安全组 40010（见 TODO P1）；Cloudflare Access 不再需要。

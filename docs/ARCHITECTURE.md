@@ -2,6 +2,8 @@
 
 > 状态：**开发完成（M0–M3），待上线**。门户与客户端（`intranet-agent`，Go 1.20）均已实现，
 > 并在真实站点与本机假上游上验证过；剩余工作是部署与安全收口，见 `TODO.md` 的 P0/P1。
+> **2026-11-29 修订**：认证已由 Cloudflare Access 改为门户内置密码登录（见 `ADR-0003.md`）；
+> 下文提到 Access 的段落是当时的方案/备选，agent 的 CF Service Token 仍可选但非必需。
 > 本文只定"边界、契约、阶段"，实现细节见各仓库 `docs/`。
 > 相关文档：`SCENARIO-REVIEW.md`（为什么这么走）、`PORTAL-DESIGN.md`（单站可行性实测）、`OPS-LOG.md`（A 上已做的变更）。
 
@@ -20,7 +22,7 @@
 |---|---|---|
 | 跑在哪 | A（云端，Docker） | B（内网 Win7 台式机，Windows 服务） |
 | 技术栈 | **Go**（反代/注册/探活/API）+ **React(Vite)+TS**（导航页） | 待定（见 §8）：Go 1.20 静态 exe / C# .NET 4.8 / 现有 Python |
-| 对外形态 | `intranet.example.com`（Cloudflare Access 后面） | 无入站；只向外发 SSH 和 HTTPS |
+| 对外形态 | `intranet.example.com`（Cloudflare 后面，门户自带登录） | 无入站；只向外发 SSH 和 HTTPS |
 | 职责 | 站点清单（source of truth）、按 Host 反代、导航页、探活、审计 | 维持 `ssh -R` 进程、按期望状态增删、上报状态 |
 | 不做什么 | 不跑隧道、不碰内网、不管理 SSH 密钥 | 不做 UI（长在门户上）、不做反代、不存站点清单 |
 
@@ -30,7 +32,7 @@
                        使用者（2 人）
                             │ https://intranet.example.com
                             ▼
-        ┌──────────────────── Cloudflare（Access 认证 + TLS）────────────────────┐
+        ┌──────────────────────── Cloudflare（TLS）────────────────────────────┐
         │  intranet.example.com      → tunnel                                │
         │  demo.example.com         → tunnel                                │
         │  （其余 *.example.com 兜底 → tunnel）                              │
@@ -137,7 +139,7 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
 2. **目标地址校验**（在 portal 存记录时）：仅允许 RFC1918 / CGNAT 私有地址 + 端口白名单；拒绝 `127.0.0.1`、`169.254.*`、A 自身网段（防 SSRF）。
 3. **agent 只做加法**：它只会连 `portal:443` 和 `A:22`，不监听任何端口。
 4. **SSH 密钥**：B 上每次一个专用密钥（`tunnel` 账号 + `restrict,permitlisten="127.0.0.1:*"`），不与其他账号共用（`OPS-LOG.md` 里已踩过"同一把密钥能 root 登录"的坑）。
-5. **Access 策略**：`intranet.example.com` —— 2 个邮箱 Allow；`/api/agent/*` —— Service Token Allow。
+5. **认证**：门户 `PORTAL_PASSWORD` 会话覆盖门户与所有站点子域；`/api/agent/*` 用 `AGENT_TOKEN`（可选叠加 Service Token）；`/api/admin/*` 用 `X-Admin-Token`。
 
 ## 7. 阶段计划
 
@@ -300,7 +302,7 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
    通配 DNS  *.example.com CNAME → <tunnel>.cfargotunnel.com   （proxied）
    cloudflared ingress:  intranet.* 和 *.example.com → 127.0.0.1:9000
    portal 容器（host 网络，绑 127.0.0.1:9000）
-   Access:  intranet.* → Allow(2 个邮箱)；/api/agent/* → Service Token
+   认证:    intranet.* → 门户密码登录（会话 Domain=.<base-domain>）；/api/agent/* → AGENT_TOKEN
    sshd: GatewayPorts no（隧道口只绑回环）
 
 ② B 机接入（一次性，一条命令）
@@ -357,14 +359,14 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
 
 | # | 决策 |
 |---|---|
-| D1 | 拓扑：CF(Access) → cloudflared → portal(host 网络,127.0.0.1:9000) → 127.0.0.1:<port> → ssh -R → B → C |
+| D1 | 拓扑：CF(TLS) → cloudflared → portal(host 网络,127.0.0.1:9000) → 127.0.0.1:<port> → ssh -R → B → C |
 | D2 | 门户 `intranet-portal`（Go + React/Vite/TS，Docker）；客户端 `intranet-agent`（Go 1.20 单 exe） |
 | D3 | 域名：门户 `intranet.example.com`；站点**平级** `<slug>.example.com` |
 | D4 | portal 是清单唯一真相；agent 拉期望状态（长轮询）+ 上报状态，无注册/注销事务 API |
 | D5 | 每站点一条独立 `ssh -N -R 127.0.0.1:<port>:<target>`，增删互不影响 |
 | D6 | 配置归属：站点级在 web；机器级（portal 地址/两个 token/agentId/sshPath/key 路径）在 `agent.json`；上行目标由 portal 下发 |
 | D7 | 客户端无 GUI，只有 CLI：`keygen/init/check/install/uninstall/status/logs` |
-| D8 | 认证：SSH 只用密钥；agent↔portal 用 CF Access Service Token + 本地 `X-Agent-Token` |
+| D8 | 认证：SSH 只用密钥；门户用 `PORTAL_PASSWORD` 会话；agent↔portal 用 `X-Agent-Token`（可选叠加 CF Service Token） |
 | D9 | 密钥自动化：agent 生成密钥 → POST 公钥 → **portal 直接写 A 上 `/home/tunnel/.ssh/authorized_keys`** |
 | D10 | 认证：门户内置密码登录（PORTAL_PASSWORD，会话覆盖 `*.<base-domain>`）；agent 用 `X-Agent-Token`，可选叠加 CF Service Token |
 | D11 | 端口：portal 分配 `20000–29999`，落库固定；建站时检测冲突并顺延 |
@@ -390,7 +392,7 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
 
 | # | 假设 | 验证方式 | 失败后果 |
 |---|---|---|---|
-| V1 | **Access 支持通配主机 + 更具体的主机 Bypass 优先** | 在 CF 后台/API 建好后用无痕窗口分别访问 `intranet.` / `stack.` / 随机子域 | 退回"每站点建 Access 应用"（多一次 API 调用） |
+| V1 | ~~Access 支持通配主机~~ 已作废：认证改走门户内置登录（ADR-0003），不再需要每站点 Access 应用 | — | — |
 | V2 | **demo 登录不需要 IE/ActiveX 插件** | 拿真实账号在 Chrome/Edge 里走完登录 + 一个业务操作 | 需要 IE 内核 + 直连模式，导航方案对这类站点失效 |
 | V3 | **Cloudflare 100 秒响应上限**不影响内网系统（导出/长同步） | 实测一次大文件导出/长请求 | 需要为这类操作用直连或分片 |
 | V4 | Win7 上 Git Bash 的 `ssh.exe` 支持 `-o ServerAliveInterval` / `ExitOnForwardFailure` / `StrictHostKeyChecking=accept-new` | 在 B 上 `ssh -V` + 跑一次 `check` | 降级为 `ssh-rsa` 老参数或改用自带 SSH 实现 |
