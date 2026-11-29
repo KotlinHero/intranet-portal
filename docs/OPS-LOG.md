@@ -103,3 +103,19 @@
 我自己的 SSH 也被打断过两次）。
 
 建议：装 `fail2ban`；`PasswordAuthentication no`（现在只允许密钥）；考虑把 sshd 换到高位端口。
+
+---
+
+## 2026-11-29（P0 门户上线）
+
+- 新建 `/opt/intranet-portal`：源码从本仓库 HEAD 以 tar 方式放到 `/root/intranet-portal-src`（无 `.git`），
+  用 `deploy/install.sh --with-backup-cron` 部署；以后升级需重新传源码再重跑。
+- A 到 Docker Hub / gcr.io 直连超时：先用 `docker.m.daocloud.io`、`gcr.m.daocloud.io` 拉基础镜像并 retag
+  （`node:22-alpine`、`golang:1.25-alpine`、`gcr.io/distroless/static-debian12:nonroot`），再本地 build。
+- 镜像 16.8MB（`version=dev`，未打 tag）；容器 host 网络 + 只读根，`compose ps` healthy，`-healthcheck` 通过。
+- `.env` 随机生成 ADMIN/AGENT 令牌（600）；`AUTHORIZED_KEYS_DIR` 挂载 `/home/tunnel/.ssh`。
+  实测 `/api/agent/register` 能把公钥写进宿主 `authorized_keys` 的托管段（测试 agent 已清理）。
+- 门户经 cloudflared `nav.<base-domain> → 127.0.0.1:9000` 公网返回 200；`intranet.<base-domain>`
+  有 DNS、但尚无 ingress 规则（门户域名最终用哪个待定，真实值见服务器 `.env`）。
+- 备份：`/etc/cron.d/intranet-portal-backup` 每日 03:30；手动执行产出 `data-YYYY-MM-DD.tar.gz` 成功。
+- 未做：Cloudflare Access、通配子域 ingress、安全组/sshd 收口（见 `TODO.md` P0/P1）。
