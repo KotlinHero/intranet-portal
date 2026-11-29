@@ -7,7 +7,9 @@
 *.out
 
 # 本地数据（sites.json 由部署时提供 / M1 起由网页写入）
-/data/
+# 只放行示例清单：干净 clone 上 smoke.sh / README 的 cp 要能跑通。
+/data/*
+!/data/sites.example.json
 /deploy/data/
 .env
 
