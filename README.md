@@ -169,9 +169,11 @@ ssh A 'sudo /opt/intranet-portal/deploy/ci-setup-a.sh --portal-key /tmp/portal-c
   默认作用域 `.<BASE_DOMAIN>`，因此**门户和所有站点子域共用一次登录**。
 - 未登录访问门户 → 跳 `/login`；访问站点子域 → 同样跳门户登录，登录后回原地址。
 - 豁免路径只有三个：`/healthz`（容器自检）、`/api/agent/*`（`AGENT_TOKEN`）、
-  `/api/admin/*`（`X-Admin-Token`），后两者 fail-closed。
+  `/api/admin/*`（登录会话或 `X-Admin-Token`），后两者 fail-closed。
   部署页 `/agent` 与下载 `/agent/download` **不在豁免之列**（页面里展示着 `AGENT_TOKEN`）。
-- 管理接口仍然要 `X-Admin-Token`（网页里的「管理令牌」），与登录密码是两层。
+- 管理接口：**登录后即可增删站点**，网页不再需要输入管理令牌；`X-Admin-Token` 保留给
+  脚本/curl（`ADMIN_TOKEN` 为空时仍可只用登录会话）。会话方式的写请求会做同源校验，
+  跨源（含其它站点子域）一律 403 —— Cookie 作用域是整个 `.<base-domain>`。
 - 同一 IP 15 分钟内失败 5 次 → 封 15 分钟；改 `PORTAL_PASSWORD` 或 `SESSION_SECRET` 会让所有会话立即失效。
 - 密码存在服务器 `.env`（600）；安装时随机生成，可用 `sudo grep PORTAL_PASSWORD /opt/intranet-portal/.env` 查看。
 

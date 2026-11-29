@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -36,7 +37,7 @@ func newEnv(t *testing.T) *env {
 		t.Fatalf("open audit: %v", err)
 	}
 
-	ctl := New(store, al, testToken, nil, slog.Default())
+	ctl := New(store, al, Config{Token: testToken}, nil, slog.Default())
 	mux := http.NewServeMux()
 	ctl.Register(mux)
 
@@ -79,7 +80,7 @@ func TestAuthGuards(t *testing.T) {
 	}
 
 	// 未配置 token 时整个管理接口禁用
-	ctl := New(e.store, e.audit, "", nil, slog.Default())
+	ctl := New(e.store, e.audit, Config{}, nil, slog.Default())
 	mux := http.NewServeMux()
 	ctl.Register(mux)
 	srv := httptest.NewServer(mux)
@@ -211,5 +212,107 @@ func TestAdminListReturnsInternalFields(t *testing.T) {
 	first := list[0].(map[string]any)
 	if first["target"] != "10.0.0.5:80" || first["localPort"] == nil {
 		t.Fatalf("管理列表应包含 target/localPort: %v", first)
+	}
+}
+
+// newSessionEnv 构造一个"只认门户会话"的管理接口（网页登录后的正常形态）。
+func newSessionEnv(t *testing.T, portalHost string) (*httptest.Server, *sites.Store) {
+	t.Helper()
+	dir := t.TempDir()
+	store, err := sites.Open(filepath.Join(dir, "sites.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	al, err := audit.Open(filepath.Join(dir, "audit.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl := New(store, al, Config{
+		// 测试里用请求头模拟会话，避免依赖 auth 包的 Cookie 细节。
+		Session:    func(r *http.Request) bool { return r.Header.Get("X-Test-Session") == "ok" },
+		PortalHost: portalHost,
+	}, nil, slog.Default())
+	mux := http.NewServeMux()
+	ctl.Register(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv, store
+}
+
+func doWithHeaders(t *testing.T, method, url, body string, headers map[string]string) int {
+	t.Helper()
+	req, err := http.NewRequest(method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	return res.StatusCode
+}
+
+func TestSessionAuthAllowsAdminWithoutToken(t *testing.T) {
+	const host = "intranet.example.com"
+	srv, store := newSessionEnv(t, host)
+
+	// 没有会话也没有令牌 → 401（不是 503：管理接口是启用的）
+	if code := doWithHeaders(t, http.MethodPost, srv.URL+"/api/admin/sites", `{}`, nil); code != http.StatusUnauthorized {
+		t.Fatalf("无凭据应 401，得到 %d", code)
+	}
+
+	// 有会话 → 可以直接改站点，不需要 X-Admin-Token
+	body := `{"slug":"demo","name":"Demo","target":"192.168.1.10:8080"}`
+	code := doWithHeaders(t, http.MethodPost, srv.URL+"/api/admin/sites", body,
+		map[string]string{"X-Test-Session": "ok"})
+	if code != http.StatusCreated {
+		t.Fatalf("会话应可建站点，得到 %d", code)
+	}
+	if _, ok := store.BySlug("demo"); !ok {
+		t.Fatal("站点没有写进清单")
+	}
+
+	// GET 不检查跨源
+	if code := doWithHeaders(t, http.MethodGet, srv.URL+"/api/admin/sites", "",
+		map[string]string{"X-Test-Session": "ok", "Origin": "https://demo.example.com"}); code != http.StatusOK {
+		t.Fatalf("读接口不应因跨源被拒，得到 %d", code)
+	}
+}
+
+func TestSessionAuthRejectsCrossOriginWrites(t *testing.T) {
+	const host = "intranet.example.com"
+	srv, _ := newSessionEnv(t, host)
+
+	cases := []struct {
+		name    string
+		headers map[string]string
+		want    int
+	}{
+		{"别的站点子域发起的 POST", map[string]string{"Origin": "https://demo.example.com"}, http.StatusForbidden},
+		{"Sec-Fetch-Site: cross-site", map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusForbidden},
+		{"Sec-Fetch-Site: same-site（子域也算）", map[string]string{"Sec-Fetch-Site": "same-site"}, http.StatusForbidden},
+		{"门户自己的 Origin", map[string]string{"Origin": "https://" + host, "Sec-Fetch-Site": "same-origin"}, http.StatusCreated},
+		{"脚本/老浏览器（两个头都没有）", map[string]string{}, http.StatusCreated},
+	}
+	for i, c := range cases {
+		h := map[string]string{"X-Test-Session": "ok"}
+		for k, v := range c.headers {
+			h[k] = v
+		}
+		body := fmt.Sprintf(`{"slug":"s%d","name":"N","target":"192.168.1.10:8080"}`, i)
+		if code := doWithHeaders(t, http.MethodPost, srv.URL+"/api/admin/sites", body, h); code != c.want {
+			t.Errorf("%s: 得到 %d，期望 %d", c.name, code, c.want)
+		}
+	}
+
+	// 令牌方式不受跨源校验影响（脚本没有 Cookie，也就没有 CSRF 面）
+	if code := doWithHeaders(t, http.MethodPost, srv.URL+"/api/admin/sites", `{}`,
+		map[string]string{HeaderToken: "irrelevant", "Origin": "https://evil.example.net"}); code != http.StatusUnauthorized {
+		t.Fatalf("会话环境下的错误令牌应 401，得到 %d", code)
 	}
 }

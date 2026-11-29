@@ -98,7 +98,17 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		notifier.Bump() // 唤醒长轮询中的 agent：新增站点 1 秒内起隧道
 		log.Info("站点清单已变更", "revision", store.Revision(), "sites", len(store.List()))
 	}
-	adminCtl := admin.New(store, al, cfg.AdminToken, onChange, log)
+	// 管理接口凭据：已登录会话（网页）或 X-Admin-Token（脚本）。密码登录没启用时
+	// 只留令牌，两种都没有则整组接口 503（fail-closed）。
+	var adminSession func(*http.Request) bool
+	if session.Enabled() {
+		adminSession = session.Authenticated
+	}
+	adminCtl := admin.New(store, al, admin.Config{
+		Token:      cfg.AdminToken,
+		Session:    adminSession,
+		PortalHost: cfg.PortalHost,
+	}, onChange, log)
 	dist := agentdist.New(cfg.AgentDistDir)
 	agentCtl := agentapi.New(agentapi.Config{
 		Token:              cfg.AgentToken,
