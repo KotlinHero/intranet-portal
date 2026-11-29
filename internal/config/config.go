@@ -5,6 +5,7 @@ package config
 import (
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,6 +26,7 @@ type Config struct {
 	BaseDomain         string        // example.com
 	PortalHost         string        // intranet.example.com
 	PublicScheme       string        // https
+	PublicPort         int           // 对外端口；0 表示用协议默认（https:443 / http:80）
 	LogLevel           string        // debug | info | warn | error
 	AdminToken         string        // 管理接口令牌；为空则管理接口禁用
 	AgentToken         string        // agent 接口令牌；为空则 agent 接口禁用
@@ -55,6 +57,7 @@ func Load(args []string, version string) (*Config, error) {
 		BaseDomain:         env("BASE_DOMAIN", "example.com"),
 		PortalHost:         env("PORTAL_HOST", "intranet.example.com"),
 		PublicScheme:       env("PUBLIC_SCHEME", "https"),
+		PublicPort:         envInt("PUBLIC_PORT", 0),
 		LogLevel:           env("LOG_LEVEL", "info"),
 		AdminToken:         env("ADMIN_TOKEN", ""),
 		AgentToken:         env("AGENT_TOKEN", ""),
@@ -80,6 +83,7 @@ func Load(args []string, version string) (*Config, error) {
 	fs.StringVar(&c.BaseDomain, "base-domain", c.BaseDomain, "站点根域，例如 example.com")
 	fs.StringVar(&c.PortalHost, "portal-host", c.PortalHost, "门户自身域名")
 	fs.StringVar(&c.PublicScheme, "public-scheme", c.PublicScheme, "对外协议（https）")
+	fs.IntVar(&c.PublicPort, "public-port", c.PublicPort, "对外端口（0=协议默认；直连非 443 时必填，例如 8443）")
 	fs.StringVar(&c.LogLevel, "log-level", c.LogLevel, "debug|info|warn|error")
 	fs.StringVar(&c.AdminToken, "admin-token", c.AdminToken, "管理接口令牌（留空则禁用管理接口）")
 	fs.StringVar(&c.AgentToken, "agent-token", c.AgentToken, "agent 接口令牌（留空则禁用 agent 接口）")
@@ -108,6 +112,9 @@ func Load(args []string, version string) (*Config, error) {
 	}
 	if c.PublicScheme != "http" && c.PublicScheme != "https" {
 		return nil, fmt.Errorf("public-scheme 只能是 http 或 https")
+	}
+	if c.PublicPort < 0 || c.PublicPort > 65535 {
+		return nil, fmt.Errorf("public-port 不合法: %d", c.PublicPort)
 	}
 	if c.AgentUpdateMode != "auto" && c.AgentUpdateMode != "hold" {
 		return nil, fmt.Errorf("agent-update 只能是 auto 或 hold")
@@ -194,6 +201,42 @@ func isLoopbackListen(listen string) bool {
 	}
 	host = strings.Trim(host, "[]")
 	return host == "" || host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+// defaultPublicPort 返回协议默认端口。直连入口跑在 8443 之类的高位端口时，
+// 生成的跳转/链接必须带上端口，否则浏览器会跑回 443（那时可能根本没有服务）。
+func (c *Config) defaultPublicPort() int {
+	if c.PublicScheme == "http" {
+		return 80
+	}
+	return 443
+}
+
+// PublicAuthority 返回对外 host[:port]。
+//
+// 端口优先级：
+//  1. 请求自带的端口（reqHost = "demo.example.com:8443"，直连高位端口时 Caddy 会原样带过来）；
+//  2. PUBLIC_PORT（反代把端口吃掉了的时候用这个兜底）；
+//  3. 协议默认端口 → 不带端口。
+//
+// 这样同一个进程可以同时服务"Cloudflare（443，Host 无端口）"和"直连 8443"两条入口，
+// 各自生成正确的跳转地址。
+func (c *Config) PublicAuthority(reqHost, host string) string {
+	port := c.PublicPort
+	if _, p, err := net.SplitHostPort(reqHost); err == nil && p != "" {
+		if n, convErr := strconv.Atoi(p); convErr == nil {
+			port = n
+		}
+	}
+	if port == 0 || port == c.defaultPublicPort() {
+		return host
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+// PublicURL 返回对外地址，例如 https://demo.example.com:8443。
+func (c *Config) PublicURL(reqHost, host string) string {
+	return c.PublicScheme + "://" + c.PublicAuthority(reqHost, host)
 }
 
 // ParsePort 从 listen 里取端口，供 -healthcheck 使用。

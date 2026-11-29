@@ -1,0 +1,23 @@
+# 直连入口（不经过 Cloudflare）：TLS 终止 + 交给门户按 Host 分发。
+#
+#   Caddy :8443 (host 网络) → 127.0.0.1:9000 (portal)
+#
+# 为什么单独一个 compose：和 /opt/intranet-portal（门户本体）、/opt/opengym（cloudflared
+# + 其他站点）解耦，`down` 一下就能切回 Cloudflare 隧道。
+name: intranet-direct
+
+services:
+  gateway:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    network_mode: host # 直接监听宿主端口，并访问 127.0.0.1:9000
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs:/certs:ro
+      - ./data:/data
+      - ./config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -177,3 +177,28 @@ func TestAgentDownloadRequiresLogin(t *testing.T) {
 		t.Fatalf("子域 /agent 仍应走登录跳转，得到 %d", rr.Code)
 	}
 }
+
+// 直连入口（Caddy 在 8443）时，Host 会带端口。登录跳转和站点入口跳转都必须
+// 保留端口，否则浏览器会被送回 443 —— 那时可能根本没有服务。
+func TestAuthGateKeepsNonDefaultPort(t *testing.T) {
+	h := testHandler(t, "pw")
+
+	rr := do(h, http.MethodGet, "https://demo.example.com:8443/lsehr/index.html", nil)
+	if rr.Code != http.StatusFound {
+		t.Fatalf("未登录应 302，得到 %d", rr.Code)
+	}
+	want := "https://intranet.example.com:8443/login?next=" +
+		url.QueryEscape("https://demo.example.com:8443/lsehr/index.html")
+	if got := rr.Header().Get("Location"); got != want {
+		t.Fatalf("跳转 %q，期望 %q", got, want)
+	}
+
+	// 站点根路径 → 入口页的跳转同样要带端口
+	rr = do(h, http.MethodGet, "https://demo.example.com:8443/", nil)
+	if rr.Code != http.StatusFound {
+		t.Fatalf("根路径应 302，得到 %d", rr.Code)
+	}
+	if got, want := rr.Header().Get("Location"), "https://intranet.example.com:8443/login?next="+url.QueryEscape("https://demo.example.com:8443/"); got != want {
+		t.Fatalf("根路径跳转 %q，期望 %q", got, want)
+	}
+}
