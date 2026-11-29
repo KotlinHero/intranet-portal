@@ -164,6 +164,10 @@ if [[ -f "$ENV_FILE" ]]; then
       if [[ $DRY_RUN -eq 0 ]]; then printf '\n%s=%s\n' "$k" "$(new_token)" >>"$ENV_FILE"; fi
     fi
   done
+  if [[ -z "$(env_get AUTH_SESSION_TTL)" ]]; then
+    say "补充 AUTH_SESSION_TTL=168h 到 .env"
+    if [[ $DRY_RUN -eq 0 ]]; then printf '\nAUTH_SESSION_TTL=168h\n' >>"$ENV_FILE"; fi
+  fi
 else
   [[ -n "$UPLINK_HOST" ]] || die "首次安装需要 --uplink-host（A 的公网 IP/域名）"
   [[ -n "$BASE_DOMAIN" ]] || die "首次安装需要 --base-domain（例如 example.com）"

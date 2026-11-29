@@ -60,6 +60,11 @@ func TestLoginAndSession(t *testing.T) {
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "访问密码") {
 		t.Fatalf("登录页异常: code=%d body=%.120s", rr.Code, rr.Body.String())
 	}
+	head := httptest.NewRecorder()
+	c.ServeLogin(head, httptest.NewRequest(http.MethodHead, "http://intranet.example.com/login", nil))
+	if head.Code != http.StatusOK || head.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("HEAD /login 异常: code=%d headers=%v", head.Code, head.Header())
+	}
 
 	bad := postLogin(c, "wrong", "/", "192.0.2.10:1234")
 	if bad.Code != http.StatusUnauthorized {

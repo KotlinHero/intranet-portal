@@ -158,6 +158,12 @@ func (c *Controller) ServeLogin(w http.ResponseWriter, r *http.Request) {
 			AllowLogin: c.Enabled(),
 			TTL:        c.cfg.TTL.String(),
 		})
+	case http.MethodHead:
+		// 只回头部，方便 curl -I / 监控探活。
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.WriteHeader(http.StatusOK)
 	case http.MethodPost:
 		c.doLogin(w, r)
 	default:
