@@ -31,8 +31,8 @@ export default function SiteCard({ site, admin, onEdit, onToggle, onDelete }: Pr
           <span className={`badge ${cls}`}>{statusLabel(site)}</span>
         </div>
         <div className="card-sub">{site.url}</div>
-        {!site.status.up && site.enabled && site.status.error ? (
-          <div className="card-err">{site.status.error}</div>
+        {!site.status.up && site.enabled ? (
+          <div className="card-err">{site.agentError || site.status.error}</div>
         ) : null}
       </a>
 

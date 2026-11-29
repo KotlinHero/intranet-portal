@@ -251,13 +251,15 @@ func TestRegisterWritesManagedBlockAndKeepsManualKeys(t *testing.T) {
 		}
 	}
 
-	if runtime.GOOS != "windows" { // Windows 上 os.Chmod 只映射只读位，做不了 0600
+	if runtime.GOOS != "windows" { // Windows 上 os.Chmod 只映射只读位
 		fi, err := os.Stat(keysPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if fi.Mode().Perm() != 0o600 {
-			t.Fatalf("authorized_keys 权限应为 0600，实际 %v", fi.Mode())
+		// 0644：文件里只有公钥；宿主机 sshd 以 tunnel 身份读，root:root 0600 会被拒。
+		// 注意不是 0666/0664 —— StrictModes 要求组/其他人不可写。
+		if perm := fi.Mode().Perm(); perm != 0o644 {
+			t.Fatalf("authorized_keys 权限应为 0644，实际 %v", fi.Mode())
 		}
 	}
 }
@@ -422,5 +424,36 @@ func TestDesiredIncludesUplinkHostKeys(t *testing.T) {
 	}
 	if keys[0] != "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test@a" {
 		t.Fatalf("hostKeys 内容不符: %v", keys)
+	}
+}
+
+// sshd 以 tunnel 身份读 authorized_keys：文件必须"别人也读得到、但谁都不能写"，
+// 否则 agent 侧只会看到 "unable to authenticate ... [none publickey]"。
+// （属主对齐目录在 own_unix.go 里做，这里只钉住权限位，跨平台都能跑。）
+func TestAuthorizedKeysIsReadableBySSHD(t *testing.T) {
+	dir := t.TempDir()
+	keys := filepath.Join(dir, "keys")
+	if err := os.MkdirAll(keys, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t, "")
+	e.ctrl.cfg.AuthorizedKeysPath = filepath.Join(keys, "authorized_keys")
+
+	if err := e.ctrl.syncAuthorizedKeys(); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(e.ctrl.cfg.AuthorizedKeysPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		return // Windows 上 os.Chmod 只映射只读位
+	}
+	mode := fi.Mode().Perm()
+	if mode&0o004 == 0 {
+		t.Fatalf("authorized_keys 权限 %o：sshd 以 tunnel 身份读不到（这正是 SSH 认证失败的根因）", mode)
+	}
+	if mode&0o022 != 0 {
+		t.Fatalf("authorized_keys 权限 %o：组/其他人可写，sshd StrictModes 会拒绝", mode)
 	}
 }
