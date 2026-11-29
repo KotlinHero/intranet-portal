@@ -115,7 +115,13 @@
 - 镜像 16.8MB（`version=dev`，未打 tag）；容器 host 网络 + 只读根，`compose ps` healthy，`-healthcheck` 通过。
 - `.env` 随机生成 ADMIN/AGENT 令牌（600）；`AUTHORIZED_KEYS_DIR` 挂载 `/home/tunnel/.ssh`。
   实测 `/api/agent/register` 能把公钥写进宿主 `authorized_keys` 的托管段（测试 agent 已清理）。
-- 门户经 cloudflared `nav.<base-domain> → 127.0.0.1:9000` 公网返回 200；`intranet.<base-domain>`
-  有 DNS、但尚无 ingress 规则（门户域名最终用哪个待定，真实值见服务器 `.env`）。
+- 门户经 cloudflared `nav.<base-domain> → 127.0.0.1:9000` 公网返回 200。
+- ingress 增加 `intranet.<base-domain>` 与 `*.<base-domain> → 127.0.0.1:9000`，`cloudflared tunnel ingress validate`
+  通过；重启后 `opengym` 与裸域仍 200。但 `intranet`/随机子域走 DNS 通配 A 直连源站，返回 521 ——
+  需把 `*` 改成指向 tunnel 的 CNAME（TODO #6）；门户 `.env` 暂用 `nav`。
+- cloudflared metrics 从 `*:20241` 收回 `127.0.0.1:20241`；公网监听只剩 22。
 - 备份：`/etc/cron.d/intranet-portal-backup` 每日 03:30；手动执行产出 `data-YYYY-MM-DD.tar.gz` 成功。
-- 未做：Cloudflare Access、通配子域 ingress、安全组/sshd 收口（见 `TODO.md` P0/P1）。
+- P1 已做：`GatewayPorts no`、`PasswordAuthentication no`、`PermitRootLogin prohibit-password`
+  （drop-in `10-portal-hardening.conf`）；实测密钥可登录、密码被拒。fail2ban sshd jail 启动
+  （bantime 1h / findtime 10m / maxretry 5），启动时封了 2 个爆破 IP。
+- 未做：Cloudflare Access、DNS 通配 CNAME、安全组 40010（见 `TODO.md` P0/P1）。

@@ -21,10 +21,10 @@
 |---|---|---|---|
 | 1 | A 上建 `/opt/intranet-portal/{docker-compose.yml,.env,data/}`，`.env` 填 `ADMIN_TOKEN`/`AGENT_TOKEN`/`UPLINK_HOST`/`AUTHORIZED_KEYS_DIR`（可用 `deploy/install.sh`） | 我 | ✅ 2026-11-29 用 install.sh 完成；`docker compose config` 通过 |
 | 2 | 构建并起容器（首次在 A 上 `build`，之后走镜像） | 我 | ✅ 2026-11-29 镜像 16.8MB；`compose ps` healthy；`-healthcheck` 0；公网 `/healthz` 200 |
-| 3 | cloudflared ingress：门户域名 + `*.example.com` → `127.0.0.1:9000`（替换现在 `demo → 40010` 那条） | 我 | `cloudflared tunnel ingress rule <url>` 命中预期规则；门户域名待定（`nav` 已接 9000，`intranet` 有 DNS 但无规则） |
-| 4 | 重启 cloudflared（全站 2–5s 中断） | 我 | `curl -I https://stack.example.com` 与 `https://example.com` 仍 200 |
+| 3 | cloudflared ingress：门户域名 + `*.example.com` → `127.0.0.1:9000`（替换现在 `demo → 40010` 那条） | 我 | 🟡 2026-11-29 已加 `intranet` + `*.` 规则并校验/重启；但 DNS 通配 A 仍直连源站导致 521，需先改 CNAME；`.env` 暂用 `nav` |
+| 4 | 重启 cloudflared（全站 2–5s 中断） | 我 | ✅ 2026-11-29 已重启；`opengym.*` 与裸域仍 200，cloudflared `Up` |
 | 5 | 配 Cloudflare Access：`intranet.example.com` Allow 两个邮箱；`/api/agent/*` 用 Service Token | 你（需 API Token）或给 token | 无痕窗口访问 `https://intranet.example.com` 要求登录 |
-| 6 | 删掉导致 521 的通配 `*` A 记录（已有 `demo`/`nav` 的 CNAME） | 你 | 随机子域解析到 tunnel，不再 521 |
+| 6 | 把通配 `*` A 记录改成指向 tunnel 的 CNAME（`<tunnel-id>.cfargotunnel.com`，橙色云） | 你/给 token | 随机子域与 `intranet` 不再 521，命中门户 |
 | 7 | 备份上定时任务（`deploy/backup.sh` + crontab） | 我 | ✅ 2026-11-29 `/etc/cron.d/intranet-portal-backup`（03:30）；手动跑出 `data-*.tar.gz` |
 
 ## P1 安全收口（A 服务器）
@@ -32,9 +32,9 @@
 | # | 事项 | 谁 | 验证 |
 |---|---|---|---|
 | 8 | **云厂商安全组关掉 40010** | **你** | 从公网 `curl 203.0.113.10:40010` 超时 |
-| 9 | **`GatewayPorts no`**（现在 `yes` 会覆盖客户端的 `127.0.0.1` 绑定，实测过；2026-11-29 复查仍为 `*:20241`） | 你 | `ss -ltn \| grep <隧道端口>` 只出现 `127.0.0.1:` |
-| 10 | `PasswordAuthentication no` + 装 `fail2ban`（22 端口在被爆破，见 OPS-LOG） | 你 | `journalctl -u ssh` 不再有 `Failed password` 洪流 |
-| 11 | 确认 `tunnel` 账号的 `authorized_keys` 由 portal 托管（托管段存在、权限 600、属主 tunnel） | 我 | `head -3 /home/tunnel/.ssh/authorized_keys` 见 `# BEGIN intranet-portal managed` |
+| 9 | **`GatewayPorts no`**（现在 `yes` 会覆盖客户端的 `127.0.0.1` 绑定，实测过） | 你 | ✅ 2026-11-29 已改并 reload；`sshd -T` 为 `gatewayports no`；公网仅 22 |
+| 10 | `PasswordAuthentication no` + 装 `fail2ban`（22 端口在被爆破，见 OPS-LOG） | 你 | ✅ 2026-11-29 已关密码登录；fail2ban sshd jail 运行中（启动即封 2 个爆破 IP） |
+| 11 | 确认 `tunnel` 账号的 `authorized_keys` 由 portal 托管（托管段存在、权限 600） | 我 | 🟡 2026-11-29 用临时 agent 实测写入成功并已清理；等 B 机 register 后复核 |
 | 12 | （可选）sshd 换高位端口 + 安全组只放行你的出口 IP | 你 | 旧端口不可连 |
 
 ## P2 客户端上线（B 机，Win7）
