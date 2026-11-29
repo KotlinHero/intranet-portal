@@ -12,7 +12,8 @@
 | M2 | agent 接口（长轮询/状态/公钥登记）+ 客户端调和循环 | ✅ |
 | M3 | 自动更新 + 备份/发布脚本 | ✅ 代码完成 |
 | M3b | 门户内下发 agent（`/agent` 页面 + 单 exe 双击安装 + 在线状态） | ✅ 代码完成（2026-11-30），Win7 真机待验 |
-| **上线** | 门户部署、ingress 切换、B 机安装、安全收口 | 🟡 **进行中**：门户+密码登录已上线；B 机/agent 与安全组待做 |
+| **上线** | 门户部署、ingress 切换、B 机安装、安全收口 | 🟡 **进行中**：门户+密码登录已上线；B 机/agent 已接入；安全组待收 |
+| **直连** | 备案接入 → 甩掉 Cloudflare 的跨洋链路 | 🟡 入口已在 A 上就绪（`/opt/intranet-direct`，8443），**卡在备案接入**；见 P6 |
 
 ---
 
@@ -92,6 +93,36 @@
 
 ---
 
+## P6 备案接入完成后：切直连、撤 Cloudflare
+
+**为什么做**：Cloudflare 把隧道路由到洛杉矶（`location=lax01–lax13`），实测 71 字节的
+`/healthz` 也要 **1.4–3.8s**；换 `protocol: http2` 无效（p50 1.60s vs 1.57s，已回滚）。
+直连入口本身是快的：**TTFB 0.10–0.13s**（门户首页 0.006s）。
+
+**当前卡点**（2026-11-29 实测，从国内家宽）：A 上 `:8443` 对**带 SNI 的 TLS 握手**会被
+重置 —— `intranet.*` 9/10、`gwxt.*` 10/10、连无关的 `example.com` 也是 9/10 被 RST；
+**不发 SNI 时 5/5 成功且 0.10s**。判断是京东云侧的"域名未接入备案"核查设备按 SNI 拦截。
+A 上已部署 `/opt/intranet-direct`（Caddy + 临时自签名证书 + 泛域名证书签发脚本），
+外部暂时不可用；**Cloudflare 那条路一直完整可回滚**。
+
+| # | 事项 | 验证 |
+|---|---|---|
+| 39 | 查备案接入状态，把上面的 SNI 重置证据提给京东云（问：未接入期间是否所有端口都拦 SNI，还是只拦 80/443） | 8443 带 SNI 握手 10/10 成功 |
+| 40 | 安全组放行 443、关闭 8443（顺带 P1 #8 的 40010 一起收掉） | 公网只剩 443（+受限 22） |
+| 41 | Caddy 端口 8443 → 443：`sed -i 's/^:8443 {/:443 {/' /opt/intranet-direct/Caddyfile && docker compose up -d --force-recreate gateway` | `curl -sS https://intranet.kotlinhero.tech/healthz` = 200 |
+| 42 | 换真证书：`CF_Token=<Zone:DNS:Edit> ./issue-cert.sh <邮箱>`（DNS-01，不占 80/443），并按 `deploy/direct/README.md` 装 cron 续期 | 浏览器不再提示证书不受信任；`openssl x509 -enddate` 90 天 |
+| 43 | DNS：`*.kotlinhero.tech` 从橙云改"仅 DNS"（或 A 记录直指本机）。`intranet.` 可以先留在 CF 后面 | `dig +short gwxt.kotlinhero.tech` 返回 A 的公网 IP |
+| 44 | 三条链路回归：门户登录、站点页、`/agent` 下载、agent 心跳 | 首页 200 / `gwxt` 页面 200 / `sc query intranet-agent` RUNNING |
+| 45 | 关掉 Caddy 的 HTTP/3（或放行 UDP 443）：否则浏览器会先试 QUIC 再回退，白等一截 | 响应头里没有 `Alt-Svc: h3`，或 `curl --http3` 可用 |
+| 46 | 观察一天后停 cloudflared（配置保留，随时可回滚） | `docker compose -f /opt/opengym/docker-compose.yml stop cloudflared` 后一切正常 |
+| 47 | 文档收口：README「登录保护/部署」与 ARCHITECTURE 的入口拓扑改成"直连 + TLS"，并把 SNI 拦截这个坑写进 OPS-LOG | 文档与 A 上实际状态一致 |
+
+**回滚**：`docker compose -f /opt/intranet-direct/docker-compose.yml down`；DNS 改回橙云。
+只要 DNS 没有切成灰云，Cloudflare 通路始终可用。
+
+**注意**：门户的对外端口是"跟随请求"的（Host 带端口就用请求的），所以 8443 和 443 两条
+入口可以并存、各自跳转正确；只有在反代会吃掉端口时才需要设 `PUBLIC_PORT` 兜底。
+
 ## v1.0 完成定义（验收清单）
 
 - [ ] 互联网扫描 A：除 sshd（可选 443）外没有对内网开放的端口
@@ -103,3 +134,4 @@
 - [ ] 发布一个新版本 agent → 在更新窗口内自动完成升级，`agent.prev.exe` 保留可回滚
 - [ ] 门户配置里搜不到明文密码/私钥；审计日志能查到"谁在什么时候改了哪个站点"
 - [ ] 旧原型工具已停用，B 上只剩 `intranet-agent` 服务
+- [ ] 备案接入完成：直连入口（443 + 真证书 + 灰云 DNS）可用，Cloudflare 可停（见 P6）
