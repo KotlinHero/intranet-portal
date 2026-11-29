@@ -45,9 +45,10 @@ jobs:
       - run: npm run build
         working-directory: web
       # 产物是提交进仓库的（go:embed 依赖它），改了 web/ 却没提交 make web 的产物就该红。
+      # --ignore-cr-at-eol：Windows 上 vite 会写 CRLF，换行差异不算"产物不同步"。
       - name: internal/webui/static 必须与 web/ 同步
         run: |
-          if ! git diff --quiet -- internal/webui/static; then
+          if ! git diff --ignore-cr-at-eol --quiet -- internal/webui/static; then
             git --no-pager diff --stat -- internal/webui/static
             echo "::error::改了 web/ 但没提交构建产物：请在本地跑 make web 后一并提交"
             exit 1
