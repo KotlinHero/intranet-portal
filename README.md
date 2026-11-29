@@ -62,6 +62,7 @@ curl -si -H 'Host: demo.example.com' http://127.0.0.1:9000/demo/
 
 ## 部署（A 服务器）
 
+在 A 上先 `git clone` 本仓库（放哪里都行，脚本会把 HEAD 同步到 `/opt/intranet-portal`）。
 `deploy/install.sh` 把 P0 的第 1/2/7 步串起来（Linux + Docker + compose v2，幂等）：
 
 ```bash

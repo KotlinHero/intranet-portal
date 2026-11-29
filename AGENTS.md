@@ -21,6 +21,7 @@ make test         # go test ./...
 make vet fmt
 bash scripts/smoke.sh   # 端到端自测：起假上游 + portal，12 项断言
 docker compose up -d --build
+sudo ./deploy/install.sh --uplink-host <A> --base-domain <域名>   # A 上安装/升级（幂等，见 --help）
 ```
 
 本地跑（`Host` 决定路由，必须带对）：
