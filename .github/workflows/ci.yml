@@ -78,7 +78,7 @@ jobs:
       # 构建在 A 上做（A 到 Docker Hub 的通路已经就绪），失败会自动回滚镜像。
       - name: 推送到 A（构建 + 健康检查 + 失败回滚）
         run: |
-          tar -C /tmp/payload -cf - . | ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \
+          tar -C /tmp/payload -cf - . | ssh -C -o BatchMode=yes -o StrictHostKeyChecking=yes \
             -o ConnectTimeout=15 -o ServerAliveInterval=15 \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}"
       - name: 提示
