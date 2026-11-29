@@ -31,6 +31,7 @@ type Config struct {
 	UplinkUser         string        // ssh 上行账号（A 上的 tunnel 用户）
 	UplinkHost         string        // A 的公网地址
 	UplinkPort         int           // A 的 ssh 端口
+	UplinkHostKeys     []string      // A 的 SSH host key（下发给 agent 写 known_hosts）
 	AuthorizedKeysPath string        // portal 直接维护的 authorized_keys 路径；空则不同步
 	AgentDistDir       string        // agent 二进制目录（自动更新用）
 	AgentUpdateMode    string        // auto | hold
@@ -122,6 +123,17 @@ func Load(args []string, version string) (*Config, error) {
 	if c.AgentDistDir == "" {
 		c.AgentDistDir = filepath.Join(c.DataDir, "agent")
 	}
+
+	// host key 来源：环境变量（多行/分号分隔）+ 默认文件（deploy/install.sh 从
+	// /etc/ssh/ssh_host_*_key.pub 收集到 data/ 下）。文件优先补充，不覆盖 env。
+	hostKeys := splitHostKeys(env("UPLINK_HOST_KEYS", ""))
+	keysFile := env("UPLINK_HOST_KEYS_FILE", filepath.Join(c.DataDir, "uplink_host_keys"))
+	if b, err := os.ReadFile(keysFile); err == nil {
+		hostKeys = append(hostKeys, splitHostKeys(string(b))...)
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("读取 UPLINK_HOST_KEYS_FILE（%s）失败: %w", keysFile, err)
+	}
+	c.UplinkHostKeys = dedupeStrings(hostKeys)
 	if c.PortMin < 1024 || c.PortMax > 65535 || c.PortMax < c.PortMin {
 		return nil, fmt.Errorf("port-min/port-max 不合法: %d-%d", c.PortMin, c.PortMax)
 	}
@@ -147,6 +159,32 @@ func env(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func splitHostKeys(s string) []string {
+	s = strings.ReplaceAll(s, "\r", "\n")
+	parts := strings.FieldsFunc(s, func(r rune) bool { return r == '\n' || r == ';' })
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func dedupeStrings(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
 }
 
 func isLoopbackListen(listen string) bool {

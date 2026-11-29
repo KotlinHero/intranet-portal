@@ -38,6 +38,9 @@ services:
       UPLINK_USER: ${UPLINK_USER:-tunnel}
       UPLINK_HOST: ${UPLINK_HOST:?set UPLINK_HOST in .env}
       UPLINK_PORT: ${UPLINK_PORT:-22}
+      # A 的 SSH host key（下发给 agent 写 known_hosts；默认读 /data/uplink_host_keys）
+      UPLINK_HOST_KEYS: ${UPLINK_HOST_KEYS:-}
+      UPLINK_HOST_KEYS_FILE: ${UPLINK_HOST_KEYS_FILE:-/data/uplink_host_keys}
       # portal 直接维护 A 上 tunnel 账号的 authorized_keys：
       # 容器内固定这个路径，宿主目录由 AUTHORIZED_KEYS_DIR 挂载进来。
       AUTHORIZED_KEYS_PATH: /home/tunnel/.ssh/authorized_keys

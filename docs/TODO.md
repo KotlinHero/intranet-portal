@@ -42,7 +42,7 @@
 | # | 事项 | 谁 | 验证 |
 |---|---|---|---|
 | 13 | **确认 B 机有管理员权限**（没有则 `install` 只能退化成启动项，重启后需人工登录） | **你** | `whoami /groups` 含 Administrators |
-| 14 | 装 agent：`keygen` → 填两组 token → `init` → `install` | 你/我远程指导 | `intranet-agent check` 全绿；`sc query intranet-agent` RUNNING |
+| 14 | 装 agent：`keygen` → `init` → `install`（native 进程内 SSH，不再需要 Git Bash） | 你/我远程指导 | `intranet-agent check` 全绿；`sc query intranet-agent` RUNNING |
 | 15 | 停掉旧的 PyInstaller 工具（否则两个进程抢同一端口） | 你 | B 上无 `SSH-Tunnel-Manager.exe` |
 | 16 | 在门户网页把现有医院系统登记为站点（`slug=demo`、target `192.168.1.10:8080`、entryPath `/demo/index.html`） | 我 | 卡片变绿；`https://demo.example.com/demo/index.html` 可打开 |
 | 17 | 观察 24h：断线重连、agent 心跳、日志轮转 | 我 | 门户卡片无长时间离线；`logs` 无异常堆积 |
@@ -54,7 +54,7 @@
 | V1 | ~~Cloudflare Access 通配主机~~ 已作废：改用门户内置登录（ADR-0003），站点子域与门户共用会话 | — | — |
 | V2 | 医院系统不需要 IE/ActiveX 插件 | 真实账号在 Chrome/Edge 走完登录 + 一个业务操作 | 该站点只能走"直连模式"（SOCKS），导航方案对它失效 |
 | V3 | Cloudflare 100s 响应上限不影响导出/长同步 | 实测一次大文件导出 | 为这类操作提供直连入口 |
-| V4 | Win7 的 Git Bash ssh 支持 `accept-new` / `ExitOnForwardFailure` / 多 `-R` | M2 已在本机 Git Bash 验证通过；B 机装机时再确认一次 | 降级参数或换 ssh 实现 |
+| V4 | ~~Win7 的 Git Bash ssh 支持 `accept-new` / `ExitOnForwardFailure` / 多 `-R`~~ | 默认 native 已不依赖 Git Bash；external 回退才需要（本机 Git Bash 已验证） | 不用 external；或改用 native |
 | V5 | B 机可长期常驻（不休眠、不重启） | 观察一周 | 电源计划设为"从不睡眠"；必要时换小主机 |
 
 ## P4 代码遗留 / 技术债
@@ -81,6 +81,7 @@
 | 29b | 两个新仓库**已脱敏**（占位符 + `deploy/inventory.yml` 忽略），可随时转 public | ✅ 已备好；当前仍 private |
 | 30 | `CHANGELOG.md` 起步（M0–M3 回溯） | ⬜ |
 | 31 | 归档 `simple-ssh-tunnel-manager`（保留作原型参考） | ✅ 已转为 private 并 archive（2026-11-28），README 顶部标注指向本仓库 |
+| 32 | agent 原生 SSH（x/crypto/ssh）迁移：默认 native、external 回退 | 🟡 代码 + 进程内 sshd 集成测试完成（2026-11-29）；Win7/A 真机待验 |
 
 ---
 
@@ -91,7 +92,7 @@
 - [ ] 网页上新增一个内网网站 → **3 秒内**可从 `https://<slug>.example.com` 打开
 - [ ] B 机重启（不登录）后 1 分钟内所有隧道自动恢复
 - [ ] 拔网线 30 秒再插回：自动重连，门户卡片转绿
-- [ ] 杀 agent 进程：ssh 子进程随之退出，A 上端口立即释放（Job Object）
+- [ ] 杀 agent 进程：隧道连接随之关闭，A 上端口立即释放（native 无子进程；external 靠 Job Object）
 - [ ] 发布一个新版本 agent → 在更新窗口内自动完成升级，`agent.prev.exe` 保留可回滚
 - [ ] 门户配置里搜不到明文密码/私钥；审计日志能查到"谁在什么时候改了哪个站点"
 - [ ] 旧原型工具已停用，B 上只剩 `intranet-agent` 服务

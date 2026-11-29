@@ -406,3 +406,21 @@ func TestManifestNotFoundWhenNoBinary(t *testing.T) {
 		t.Fatalf("没有二进制应 404，得到 %d", res.StatusCode)
 	}
 }
+
+func TestDesiredIncludesUplinkHostKeys(t *testing.T) {
+	e := newEnv(t, "")
+	e.ctrl.cfg.Uplink.HostKeys = []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test@a"}
+
+	_, body := e.get(t, "/api/agent/desired?revision=0", testToken)
+	uplink, ok := body["uplink"].(map[string]any)
+	if !ok {
+		t.Fatalf("缺少 uplink: %v", body)
+	}
+	keys, ok := uplink["hostKeys"].([]any)
+	if !ok || len(keys) != 1 {
+		t.Fatalf("hostKeys 未下发: %v", uplink)
+	}
+	if keys[0] != "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test@a" {
+		t.Fatalf("hostKeys 内容不符: %v", keys)
+	}
+}
