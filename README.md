@@ -89,6 +89,27 @@ A 的 SSH host key 由 `data/uplink_host_keys`（或 `UPLINK_HOST_KEYS`）提供
 
 cloudflared 侧只需要两条 ingress（见 `deploy/cloudflared-ingress.yml`）。
 
+## 安装站点机上的 agent（Win7）
+
+登录门户后打开 **`https://<门户域名>/agent`**（首页右上角「部署 agent」也是这个地址）。
+
+1. 选架构：**拿不准就选 32 位**（`386` 版在 64 位 Windows 上一样能跑；64 位版在 32 位系统上只会弹
+   "不是有效的 Win32 应用程序"）。
+2. 点下载 —— 拿到的是**一个 exe**，就是 agent 本体，和自动更新下发的是同一个文件。
+3. 双击它：会弹出一个终端窗口，依次问门户地址、`AGENT_TOKEN`（页面上折叠展示，可直接复制）、
+   数据目录，然后自动完成：生成密钥 → 复制到 `C:\ProgramData\intranet-agent` →
+   写 `agent.json` → 诊断（拉期望状态 + SSH 握手）→ 注册并启动服务。非管理员会先弹 UAC 提权。
+4. 刷新门户首页，顶栏出现 `B-PC v0.4.0 · 3 秒前` 就说明通了。
+
+重复双击是安全的：密钥和配置会被保留，服务会被重启（改密码/升级就用这个方式）。
+静默安装（无控制台、脚本里跑）：
+
+```bat
+intranet-agent.exe setup --portal https://intranet.example.com --agent-token <T> --yes
+```
+
+新增站点时**不需要**填 agentId：站点会下发给每台在线的 agent，单站点机部署下等价于自动认领。
+
 ## 登录保护
 
 门户**不依赖 Cloudflare Access**：自带一个密码登录页（服务端渲染，无前端依赖）。
@@ -98,6 +119,7 @@ cloudflared 侧只需要两条 ingress（见 `deploy/cloudflared-ingress.yml`）
 - 未登录访问门户 → 跳 `/login`；访问站点子域 → 同样跳门户登录，登录后回原地址。
 - 豁免路径只有三个：`/healthz`（容器自检）、`/api/agent/*`（`AGENT_TOKEN`）、
   `/api/admin/*`（`X-Admin-Token`），后两者 fail-closed。
+  部署页 `/agent` 与下载 `/agent/download` **不在豁免之列**（页面里展示着 `AGENT_TOKEN`）。
 - 管理接口仍然要 `X-Admin-Token`（网页里的「管理令牌」），与登录密码是两层。
 - 同一 IP 15 分钟内失败 5 次 → 封 15 分钟；改 `PORTAL_PASSWORD` 或 `SESSION_SECRET` 会让所有会话立即失效。
 - 密码存在服务器 `.env`（600）；安装时随机生成，可用 `sudo grep PORTAL_PASSWORD /opt/intranet-portal/.env` 查看。
@@ -122,10 +144,15 @@ cloudflared 侧只需要两条 ingress（见 `deploy/cloudflared-ingress.yml`）
 ## 发布新版本 agent
 
 ```bash
-# 在 agent 仓库：make build（amd64）/ make build386（32 位）
+# 在 agent 仓库：把门户地址编进默认值（安装时少问一个问题）
+PORTAL=https://intranet.example.com make build      # amd64
+PORTAL=https://intranet.example.com make build386   # 32 位 Win7 也要发
+
 ./deploy/publish-agent.sh 0.3.1            # amd64
 ARCH=386 ./deploy/publish-agent.sh 0.3.1   # 32 位 Win7 也要发
 ```
+
+同一份产物有两个出口：agent 的自动更新，和门户 `/agent` 页面上的**首次安装下载**。
 
 portal 扫描 `data/agent/` 后自动下发；agent 在下一个更新窗口（默认 02:00–05:00）
 下载、校验 sha256、改名替换、退出，由服务管理器拉起新版本。失败两次自动回滚。

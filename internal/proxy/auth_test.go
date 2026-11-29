@@ -155,3 +155,25 @@ func TestAuthGateDisabled(t *testing.T) {
 		t.Fatalf("未配置密码时不拦，得到 %d", rr.Code)
 	}
 }
+
+// /agent 是"部署 agent"页面与下载入口。它走的是登录会话，不是豁免路径 ——
+// 这条测试就是锁死这个决定：谁把 /agent 加进 authExempt，这里会立刻红。
+func TestAgentDownloadRequiresLogin(t *testing.T) {
+	h := testHandler(t, "pw")
+
+	for _, path := range []string{"/agent", "/agent/download?arch=386"} {
+		rr := do(h, http.MethodGet, "https://intranet.example.com"+path, nil)
+		if rr.Code != http.StatusFound {
+			t.Fatalf("未登录访问 %s 应 302 到登录页，得到 %d", path, rr.Code)
+		}
+		want := "https://intranet.example.com/login?next=" + url.QueryEscape(path)
+		if got := rr.Header().Get("Location"); got != want {
+			t.Fatalf("%s 跳转 %q，期望 %q", path, got, want)
+		}
+	}
+
+	// 站点子域上不该有下载入口（只有门户域名才有）。
+	if rr := do(h, http.MethodGet, "https://demo.example.com/agent", nil); rr.Code != http.StatusFound {
+		t.Fatalf("子域 /agent 仍应走登录跳转，得到 %d", rr.Code)
+	}
+}

@@ -45,6 +45,11 @@ done
 
 cp data/sites.example.json "$DATA/sites.json" || fail "复制示例清单失败"
 
+# agent 分发用：假二进制放进 <data>/agent（默认 AGENT_DIST_DIR），
+# 文件名必须符合 intranet-agent-<版本>-windows-<arch>.exe 约定。
+mkdir -p "$DATA/agent"
+printf 'MZtest-agent-386' > "$DATA/agent/intranet-agent-0.1.0-windows-386.exe"
+
 # 假上游的端口必须与清单里的 localPort 一致，否则反代会打到一个没人听的端口。
 "$PY" - "$DATA/sites.json" "$PORT_UP" <<'PYCODE' || fail "改写示例清单的 localPort 失败"
 import json, sys
@@ -101,6 +106,14 @@ echo "portal 基础"
 check "门户首页 200"         200 "$(code -H "Host: $PORTAL_HOST" "http://127.0.0.1:$PORT_PORTAL/")"
 check "/healthz 200"         200 "$(code -H "Host: $PORTAL_HOST" "http://127.0.0.1:$PORT_PORTAL/healthz")"
 check "/api/sites 200"       200 "$(code -H "Host: $PORTAL_HOST" "http://127.0.0.1:$PORT_PORTAL/api/sites")"
+
+echo "agent 分发（登录后的下载入口）"
+check "/agent 页面 200"       200 "$(code -H "Host: $PORTAL_HOST" "http://127.0.0.1:$PORT_PORTAL/agent")"
+check "agent 下载 200"        200 "$(code -H "Host: $PORTAL_HOST" "http://127.0.0.1:$PORT_PORTAL/agent/download?arch=386")"
+check "下载内容就是那个 exe"  "MZtest-agent-386" \
+  "$(curl -s -m 5 -H "Host: $PORTAL_HOST" "http://127.0.0.1:$PORT_PORTAL/agent/download?arch=386")"
+check "未发布的架构 404"      404 "$(code -H "Host: $PORTAL_HOST" "http://127.0.0.1:$PORT_PORTAL/agent/download?arch=amd64")"
+check "/api/agents 200"      200 "$(code -H "Host: $PORTAL_HOST" "http://127.0.0.1:$PORT_PORTAL/api/agents")"
 
 echo "站点反代"
 check "入口页 200"           200 "$(code -H "Host: demo.$BASE" "http://127.0.0.1:$PORT_PORTAL/demo/index.html")"

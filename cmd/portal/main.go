@@ -99,16 +99,21 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		log.Info("站点清单已变更", "revision", store.Revision(), "sites", len(store.List()))
 	}
 	adminCtl := admin.New(store, al, cfg.AdminToken, onChange, log)
+	dist := agentdist.New(cfg.AgentDistDir)
 	agentCtl := agentapi.New(agentapi.Config{
 		Token:              cfg.AgentToken,
 		Uplink:             agentapi.Uplink{User: cfg.UplinkUser, Host: cfg.UplinkHost, Port: cfg.UplinkPort, HostKeys: cfg.UplinkHostKeys},
 		AuthorizedKeysPath: cfg.AuthorizedKeysPath,
-		Dist:               agentdist.New(cfg.AgentDistDir),
+		Dist:               dist,
 		UpdateMode:         cfg.AgentUpdateMode,
 		MinSupported:       cfg.AgentMinSupported,
 	}, store, reg, notifier, log)
 
-	ui := webui.Handler(cfg, store, checker, func(mux *http.ServeMux) {
+	ui := webui.Handler(cfg, store, checker, webui.Options{
+		Dist:       dist,
+		Agents:     reg,
+		AgentToken: cfg.AgentToken,
+	}, func(mux *http.ServeMux) {
 		adminCtl.Register(mux)
 		agentCtl.Register(mux)
 	})

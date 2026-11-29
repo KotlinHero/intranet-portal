@@ -11,6 +11,7 @@
 | M1 | React 导航页 + 网页增删站点 + 端口分配 + 审计 | ✅ |
 | M2 | agent 接口（长轮询/状态/公钥登记）+ 客户端调和循环 | ✅ |
 | M3 | 自动更新 + 备份/发布脚本 | ✅ 代码完成 |
+| M3b | 门户内下发 agent（`/agent` 页面 + 单 exe 双击安装 + 在线状态） | ✅ 代码完成（2026-11-30），Win7 真机待验 |
 | **上线** | 门户部署、ingress 切换、B 机安装、安全收口 | 🟡 **进行中**：门户+密码登录已上线；B 机/agent 与安全组待做 |
 
 ---
@@ -61,17 +62,21 @@
 
 | # | 事项 | 优先级 | 说明 |
 |---|---|---|---|
-| 18 | 导航页显示 agent 上下线（现在只有探活 up/down） | 中 | `/api/sites` 未包含心跳；`agents.Registry.AllStatus()` 已有，接上即可 |
+| 18 | ~~导航页显示 agent 上下线~~ | — | ✅ 2026-11-30 `GET /api/agents` + 首页顶栏 chip + `/agent` 页表格；`internal/webui/agentdl_test.go` 覆盖在线/离线/从未心跳 |
 | 19 | 「活动」页（`/api/admin/audit` 已有接口，前端没做） | 中 | 1–2 人场景可先用 curl 看 |
 | 20 | `minSupported` 只下发不强制 | 低 | 需要 agent 侧判断并进入 `Failed` |
 | 21 | 站点级 `headers` 已生效，但 `reserved`（逐站点改写规则）仍未使用；`Location` 的域名替换分支未覆盖非常规跳转 | 低 | 等真实站点出问题再补 |
 | 22 | `audit.log` 无轮转 | 低 | 变更极少，年增长可忽略 |
 | 23 | agent 未写 Windows 事件日志（只有文件） | 低 | 服务启停/致命错误进 Application 日志 |
-| 24 | agent 无单实例保护（两个进程会抢端口） | 低 | 加命名 Mutex |
+| 24 | agent 无单实例保护（两个进程会抢端口） | 低 | 加命名 Mutex；`setup` 重跑会先停服务，但用户手动双击 + 服务同时在跑仍有窗口 |
 | 25 | 镜像版本化 + GHCR（`ghcr.nju.edu.cn` 镜像源） | 中 | 现在只有"本地 build"路径，回滚靠 `git` |
 | 26 | GitHub Actions：`go vet/test` + `docker build` + agent 双架构构建 | 中 | 目前全靠本机 |
 | 27 | `deploy/install.sh`：把 P0 的第 1/2/7 步脚本化 | 中 | 脚本已就绪（同步 HEAD/.env/构建/健康检查/备份 cron），待 A 上实跑 |
 | 28 | 门户自身升级流程（`compose pull && up -d` + 回滚 tag） | 低 | 与 agent 更新解耦，手工触发 |
+| 33 | 首次安装的 `AGENT_TOKEN` 仍要人工粘贴一次 | 中 | 需要"一次性安装票据"（门户签发短时票据 → agent 兑换 token），否则 token 只能从 `.env` 抄 |
+| 34 | `site.agentId` 字段没有实际语义 | 中 | `desired` 不过滤、表单已移除；多站点机上线前必须实现归属过滤（见 ARCHITECTURE §16.4） |
+| 35 | `/agent` 页不显示"这台机器装过什么" | 低 | 现在显示的是服务端视角的登记表；浏览器侧无从判断，除非装个本地探测脚本 |
+| 36 | exe 未签名，Win7 上 Chrome/Defender 会给"未知发布者/不常下载"提示 | 低 | 自签名证书 + `signtool`；Win7 对 SHA-256 代码签名需要补丁 |
 
 ## P5 文档
 

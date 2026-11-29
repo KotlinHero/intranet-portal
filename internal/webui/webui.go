@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/KotlinHero/intranet-portal/internal/agentdist"
+	"github.com/KotlinHero/intranet-portal/internal/agents"
 	"github.com/KotlinHero/intranet-portal/internal/config"
 	"github.com/KotlinHero/intranet-portal/internal/probe"
 	"github.com/KotlinHero/intranet-portal/internal/sites"
@@ -19,9 +21,16 @@ import (
 //go:embed static
 var staticFS embed.FS
 
+// Options 是门户页面额外需要的依赖（nil 表示对应功能不可用）。
+type Options struct {
+	Dist       *agentdist.Store // agent 二进制目录（/agent 下载页用）
+	Agents     *agents.Registry // 站点机登记表（状态显示用）
+	AgentToken string           // 安装时用到的 AGENT_TOKEN，仅在登录后的下载页展示
+}
+
 // Handler 返回门户自身的 mux（挂在 portalHost 上）。
 // registerAdmin 由调用方注入管理接口路由（M1 的站点 CRUD），可为 nil。
-func Handler(cfg *config.Config, store *sites.Store, checker *probe.Checker, registerAdmin func(*http.ServeMux)) http.Handler {
+func Handler(cfg *config.Config, store *sites.Store, checker *probe.Checker, opts Options, registerAdmin func(*http.ServeMux)) http.Handler {
 	mux := http.NewServeMux()
 
 	sub, err := fs.Sub(staticFS, "static")
@@ -38,6 +47,13 @@ func Handler(cfg *config.Config, store *sites.Store, checker *probe.Checker, reg
 	if registerAdmin != nil {
 		registerAdmin(mux)
 	}
+
+	// 部署 agent：页面 + 下载 + 站点机状态。全部在登录会话之后（代理层没给它们开豁免）。
+	registerAgentDownload(mux, cfg, downloadOptions{
+		dist:       opts.Dist,
+		agents:     opts.Agents,
+		agentToken: opts.AgentToken,
+	})
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{

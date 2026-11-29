@@ -23,6 +23,27 @@ export type SitesResponse = {
   sites: Site[];
 };
 
+export type AgentSiteStatus = {
+  slug: string;
+  state: string;
+  since?: string;
+  lastError?: string;
+};
+
+// 一台站点机的登记信息 + 最近心跳（门户每 15 秒收一次）。
+export type AgentStatus = {
+  agentId: string;
+  label?: string;
+  version?: string;
+  online: boolean;
+  sshOk: boolean;
+  lastSeen?: string;
+  remote?: string;
+  sites?: AgentSiteStatus[];
+};
+
+export type AgentsResponse = { generatedAt: string; agents: AgentStatus[] };
+
 export type SiteInput = {
   slug: string;
   name: string;
@@ -78,6 +99,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   sites: () => request<SitesResponse>('/api/sites'),
+
+  agents: () => request<AgentsResponse>('/api/agents'),
 
   session: () => request<{ ok: boolean; revision: number; actor: string }>('/api/admin/session'),
 

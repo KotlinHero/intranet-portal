@@ -4,7 +4,13 @@
 #   ./deploy/publish-agent.sh <agent-版本号>
 #
 # 前提：在 agent 仓库里已经 `make build`（amd64）或 `make build386`（32 位），
+#       构建时带上门户地址，安装时就不用再问：
+#         PORTAL=https://intranet.example.com make build
+#         PORTAL=https://intranet.example.com make build386
 # 且本脚本能 ssh 到 portal 所在机器。
+#
+# 发完之后，门户 `/agent` 页面（登录后）立刻能下载到同一个文件 —— 首次安装和
+# 自动更新共用这一份产物。
 set -euo pipefail
 
 VERSION="${1:?用法: publish-agent.sh <version>，例如 0.3.1}"

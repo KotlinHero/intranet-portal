@@ -10,6 +10,7 @@
 ## 登录（门户与所有站点子域共用）
 
 除 `GET /healthz`、`/api/agent/*`（AGENT_TOKEN）和 `/api/admin/*`（X-Admin-Token）外，所有请求都需要会话 Cookie。
+`/agent`、`/agent/download`、`/api/agents` 也需要会话 —— 它们**不**在豁免之列。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -49,6 +50,47 @@
       "agentId": "site-a",
       "enabled": true,
       "status": { "up": true, "latencyMs": 0, "checkedAt": "2026-11-28T19:35:56+08:00" }
+    }
+  ]
+}
+```
+
+### `GET /agent`（部署页，需要登录会话）
+
+服务端渲染的 HTML（无前端依赖）。列出每个架构的最新 agent、大小、sha256、下载链接，
+以及已登记站点机的在线状态；`AGENT_TOKEN` 折叠展示（未配置时不显示该区块）。
+
+未登录访问 → 302 到 `/login?next=/agent`（**不是**豁免路径）。
+
+### `GET /agent/download?arch=386|amd64|arm64`（需要登录会话）
+
+直接下发 `AGENT_DIST_DIR` 里该架构最新的 exe（`http.ServeFile`，支持 Range）。
+
+| 情况 | 响应 |
+|---|---|
+| 正常 | 200，`Content-Disposition: attachment; filename="intranet-agent-<版本>-windows-<arch>.exe"`，带 `X-Checksum-SHA256` / `X-Agent-Version` / `Cache-Control: no-store` |
+| `arch` 非法 | 按 `amd64` 处理（与 `/api/agent/v1/*` 一致） |
+| 没有该架构的产物 | 404 |
+| 没有配置 `AGENT_DIST_DIR` | 404 |
+
+### `GET /api/agents`（需要登录会话）
+
+站点机在线状态，供导航页顶部显示。心跳由 agent 每 15 秒 `POST /api/agent/status` 上报，
+**超过 60 秒没心跳即 `online=false`**；只登记过、从未心跳的 agent 也会列出来（`online=false`，无 `lastSeen`）。
+
+```json
+{
+  "generatedAt": "2026-11-30T10:00:00+08:00",
+  "agents": [
+    {
+      "agentId": "a1b2c3d4",
+      "label": "B-PC",
+      "version": "0.4.0",
+      "online": true,
+      "sshOk": true,
+      "lastSeen": "2026-11-30T09:59:53+08:00",
+      "remote": "203.0.113.9",
+      "sites": [{ "slug": "demo", "state": "running" }]
     }
   ]
 }

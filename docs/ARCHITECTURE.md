@@ -485,3 +485,52 @@ Windows 允许**重命名**运行中的 exe，但不允许删除/覆盖。所以
 ### 15.5 为什么不让 agent 走 GitHub/对象存储下载
 
 A 到大陆的公网质量差（你们 `update.sh` 里在 ghcr 上踩过 10KB/s），而 **portal 就在 A 上**，走 Cloudflare Tunnel 下载是同一台机器出网；如果实测慢，还可以让 agent 用已有的 SSH 通道下载（给 `tunnel` 配一个 `command=` 只允许取指定文件的账号）。先按 HTTPS 实现，留这个后路。
+
+## 16. agent 的首次安装：从门户下一个 exe，双击即可
+
+自动更新（§15）解决"已经在跑的 agent 怎么升级"，**首次安装**是另一条路径，且发生在
+现场（Win7 台式机、可能是 32 位、可能没有 Git、只有浏览器和远程指导）。
+
+### 16.1 决定：下载物就是一个 exe，且就是 agent 本体
+
+不额外做安装器，也不打包 zip/bat。理由：
+
+| 方案 | 问题 |
+|---|---|
+| zip（exe + install.bat + README） | 解压、bat 编码（cmd 的代码页）、Chrome 对 exe 的拦截都得逐个解释；多文件就会丢文件 |
+| 单独的 installer.exe（内嵌 agent） | 多一个产物要跟版本同步；内嵌等于存两份 8MB |
+| **agent 本体（选中）** | agent 是**控制台子系统**程序，双击天然弹终端；`setup` 子命令承载全部安装逻辑 |
+
+所以 `agentdist` 里的那个 exe 既是自动更新的包，也是首次安装的包 —— 页面上显示的
+sha256 就是你要装的字节，不存在版本漂移。
+
+### 16.2 安装流程（幂等，可反复执行）
+
+```
+keygen（有则保留）→ 复制自身到 %ProgramData%\intranet-agent → 写 agent.json
+→ 诊断（拉 desired + SSH 握手 + 申请端口，失败不阻塞）→ 安装/重启服务
+```
+
+几个硬性细节：
+
+1. **必须先把自己复制到数据目录再注册服务**。服务注册的是 `os.Executable()`，自动更新
+   用 `filepath.Dir(exe)` 当 DataDir；从 `Downloads` 直接 install 会导致"用户清下载目录服务就废"。
+2. **覆盖旧 exe 前先停服务**：Windows 上运行中的 exe 不能被 rename 覆盖。
+3. **控制台切 UTF-8**（`SetConsoleOutputCP(65001)`）：Win7 中文版是 cp936，Go 输出是 UTF-8。
+4. **非管理员时自提权**：`ShellExecute(verb="runas")` 拉一个提权的自己，参数原样带过去。
+5. **失败不装死服务**：诊断失败只打印原因，服务照装 —— 它自己会重连。
+
+### 16.3 分发入口放在登录之后
+
+`GET /agent`（页面）、`GET /agent/download?arch=`（exe）、`GET /api/agents`（在线状态）
+都在会话保护里，**没有给 `/agent*` 开登录豁免**（安全模型 §6 / AGENTS.md 硬规则 #11 不变）。
+
+- 页面用服务端模板渲染：收藏 `/agent` 后点开 → 登录 → 直接下载，不需要先进首页。
+- 页面顺带展示 `AGENT_TOKEN`（折叠）与已登记 agent 的在线状态，装完能立刻确认。
+- 32 位排前面并注明"64 位系统也能跑"，因为拿错架构的表现是"不是有效的 Win32 应用程序"。
+
+### 16.4 站点归属：不需要手填 agentId
+
+当前 `desired` 把**所有启用站点**下发给每台 agent，`site.agentId` 只是登记字段（表单已移除）。
+单站点机部署下这等价于"自动认领"。多站点机需要真正的归属过滤时再改契约：
+`desired` 带上 `agentId`，服务端按 `site.agentId` 过滤，空值交给唯一在线的那台。

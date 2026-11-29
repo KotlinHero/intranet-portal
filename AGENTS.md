@@ -19,7 +19,7 @@ make web          # 构建前端 → internal/webui/static（go:embed 的来源�
 make build        # 构建二进制（依赖 web 产物）
 make test         # go test ./...
 make vet fmt
-bash scripts/smoke.sh   # 端到端自测：起假上游 + portal，12 项断言
+bash scripts/smoke.sh   # 端到端自测：起假上游 + portal，16 项断言（含 agent 分发）
 docker compose up -d --build
 sudo ./deploy/install.sh --uplink-host <A> --base-domain <域名>   # A 上安装/升级（幂等，见 --help）
 ```
@@ -39,7 +39,7 @@ cmd/portal/          启动、优雅退出、-healthcheck、请求日志
 internal/sites/      清单（校验/原子写/mtime 热加载）+ target 白名单
 internal/proxy/      按 Host 分发、Host 透传、Location 改写、连接中页面
 internal/probe/      TCP 探活（3s 缓存）
-internal/webui/      门户自身 mux + 内嵌前端（static/ 由 Vite 生成）
+internal/webui/      门户自身 mux + 内嵌前端（static/ 由 Vite 生成）+ /agent 部署页与下载
 internal/admin/      站点 CRUD + X-Admin-Token
 internal/agents/     agent 登记表（心跳只放内存）
 internal/agentapi/   desired 长轮询 / status / register / 二进制分发
@@ -68,7 +68,9 @@ web/                 Vite + React + TS（产物写入 internal/webui/static）
 10. **`authorized_keys` 只改托管段**（`# BEGIN intranet-portal managed` … `# END`），手工密钥必须保留。
 11. **门户和所有站点子域都受会话保护**（`PORTAL_PASSWORD`）：只有 `/healthz`、`/api/agent/*`
     和 `/api/admin/*` 豁免。后两者分别用 `AGENT_TOKEN` / `X-Admin-Token` 把关（fail-closed），
-    不要给其他路径开豁免。
+    不要给其他路径开豁免。`/agent`（部署页 + exe 下载）**故意不豁免** —— 下载物里
+    展示着 `AGENT_TOKEN`，匿名可达等于把令牌发出去。`internal/proxy/auth_test.go`
+    的 `TestAgentDownloadRequiresLogin` 锁着这条。
 
 ## 坑（都踩过）
 
@@ -87,6 +89,8 @@ web/                 Vite + React + TS（产物写入 internal/webui/static）
 - 改 `proxy`：跑 `scripts/smoke.sh`，并补 `internal/proxy/proxy_test.go` 的改写用例。
 - 改 `sites`/`admin`/`agentapi`/`agentdist`：必须有表驱动单测；校验、幂等、冲突码（400/401/404/409/503）都要覆盖。
 - 改长轮询：验证"变更被唤醒"和"超时返回"两个方向（`agentapi_test.go` 有范例）。
+- 改 `/agent` 部署页或下载：补 `internal/webui/agentdl_test.go`（产物为空 / 架构回落 / 404 /
+  在线与离线 agent 的渲染），并**不要**动 `authExempt` —— 要动就先改硬规则 #11。
 
 ## 提交
 
