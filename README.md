@@ -54,23 +54,29 @@ curl -si -H 'Host: demo.example.com' http://127.0.0.1:9000/demo/
 | `ADMIN_TOKEN` | 空 | 管理接口令牌；**为空则管理接口禁用（503）** |
 | `AGENT_TOKEN` | 空 | agent 接口令牌；**为空则 agent 接口禁用（503）** |
 | `UPLINK_USER` / `UPLINK_HOST` / `UPLINK_PORT` | `tunnel` / 空 / `22` | 下发给 agent 的 ssh 上行目标（A）；host 为空时 `/desired` 返回 500 |
-| `AUTHORIZED_KEYS_PATH` | 空 | portal 直接维护的 authorized_keys 路径；为空则不同步公钥 |
+| `AUTHORIZED_KEYS_DIR` | `/home/tunnel/.ssh` | 宿主机上 tunnel 的 `.ssh` 目录；容器内挂到 `/home/tunnel/.ssh`，portal 在其中维护 `authorized_keys` 托管段 |
 | `AGENT_DIST_DIR` | `<data>/agent` | agent 二进制目录（自动更新用） |
 | `AGENT_UPDATE_MODE` | `auto` | `auto` 下发更新 / `hold` 暂停全部自动更新 |
 | `AGENT_MIN_SUPPORTED` | 空 | 仅下发给客户端的"最低支持版本"提示 |
 | `PORT_MIN` / `PORT_MAX` | `20000` / `29999` | 站点端口分配区间（迁移历史端口或本地验证时可临时调整） |
 
-## 部署
+## 部署（A 服务器）
+
+`deploy/install.sh` 把 P0 的第 1/2/7 步串起来（Linux + Docker + compose v2，幂等）：
 
 ```bash
-# 镜像（distroless，约 12MB）
-docker build -t intranet-portal:local .
-
-# 运行（host 网络是必须的：要访问宿主回环上的隧道端口）
-cp data/sites.example.json data/sites.json
-docker compose up -d
-docker compose exec portal /portal -healthcheck   # 健康检查
+sudo ./deploy/install.sh --uplink-host 203.0.113.10 --base-domain example.com
+sudo ./deploy/install.sh --with-backup-cron        # 需要 root：装每日 03:30 备份
+./deploy/install.sh --status                       # 容器状态 + 健康检查
+./deploy/install.sh --dry-run --uplink-host ...    # 只打印计划，不落盘
 ```
+
+它做四件事：同步 git HEAD 到 `/opt/intranet-portal` → 生成 `.env`（随机令牌、600）→
+`docker compose build && up -d`（host 网络是必须的：要访问宿主回环上的隧道端口）→
+等 `/portal -healthcheck` 通过。已有 `.env` 不会被覆盖；升级时改完代码重跑即可。
+
+`authorized_keys` 通过 `${AUTHORIZED_KEYS_DIR}`（默认 `/home/tunnel/.ssh`）挂进容器，
+portal（root）只改其中的托管段 —— 不挂载的话 register 只会写进容器自己的只读层。
 
 cloudflared 侧只需要两条 ingress（见 `deploy/cloudflared-ingress.yml`）。
 

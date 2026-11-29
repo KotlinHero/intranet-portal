@@ -19,7 +19,7 @@
 
 | # | 事项 | 谁 | 验证 |
 |---|---|---|---|
-| 1 | A 上建 `/opt/intranet-portal/{docker-compose.yml,.env,data/}`，`.env` 填 `ADMIN_TOKEN`/`AGENT_TOKEN`/`UPLINK_HOST`/`AUTHORIZED_KEYS_PATH` | 我 | `docker compose config` 无报错 |
+| 1 | A 上建 `/opt/intranet-portal/{docker-compose.yml,.env,data/}`，`.env` 填 `ADMIN_TOKEN`/`AGENT_TOKEN`/`UPLINK_HOST`/`AUTHORIZED_KEYS_DIR`（可用 `deploy/install.sh`） | 我 | `docker compose config` 无报错 |
 | 2 | 构建并起容器（首次在 A 上 `build`，之后走镜像） | 我 | `docker compose ps` healthy；`/portal -healthcheck` 退出码 0 |
 | 3 | cloudflared ingress 改为 `intranet.example.com` + `*.example.com` → `127.0.0.1:9000`（替换现在 `demo → 40010` 那条） | 我 | `cloudflared tunnel ingress rule <url>` 命中预期规则 |
 | 4 | 重启 cloudflared（全站 2–5s 中断） | 我 | `curl -I https://stack.example.com` 与 `https://example.com` 仍 200 |
@@ -70,14 +70,14 @@
 | 24 | agent 无单实例保护（两个进程会抢端口） | 低 | 加命名 Mutex |
 | 25 | 镜像版本化 + GHCR（`ghcr.nju.edu.cn` 镜像源） | 中 | 现在只有"本地 build"路径，回滚靠 `git` |
 | 26 | GitHub Actions：`go vet/test` + `docker build` + agent 双架构构建 | 中 | 目前全靠本机 |
-| 27 | `deploy/install.sh`：把 P0 的第 1/2/7 步脚本化 | 中 | 减少手工粘贴出错 |
+| 27 | `deploy/install.sh`：把 P0 的第 1/2/7 步脚本化 | 中 | 脚本已就绪（同步 HEAD/.env/构建/健康检查/备份 cron），待 A 上实跑 |
 | 28 | 门户自身升级流程（`compose pull && up -d` + 回滚 tag） | 低 | 与 agent 更新解耦，手工触发 |
 
 ## P5 文档
 
 | # | 事项 | 状态 |
 |---|---|---|
-| 29 | README 的部署章节按 A 上真实路径（`/opt/intranet-portal`）重写 | ⬜ 上线后补 |
+| 29 | README 的部署章节按 A 上真实路径（`/opt/intranet-portal`）重写 | ✅ 已按 `deploy/install.sh` + `/opt/intranet-portal` 重写（2026-11-29） |
 | 29b | 两个新仓库**已脱敏**（占位符 + `deploy/inventory.yml` 忽略），可随时转 public | ✅ 已备好；当前仍 private |
 | 30 | `CHANGELOG.md` 起步（M0–M3 回溯） | ⬜ |
 | 31 | 归档 `simple-ssh-tunnel-manager`（保留作原型参考） | ✅ 已转为 private 并 archive（2026-11-28），README 顶部标注指向本仓库 |
