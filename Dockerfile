@@ -19,7 +19,9 @@ RUN npm run build          # vite outDir -> ../internal/webui/static
 
 FROM golang:${GO_VERSION}-alpine AS build
 WORKDIR /src
-COPY go.mod go.sum* ./
+# 目前只用标准库，没有 go.sum；用 go.* 通配，避免 BuildKit 在 go.sum 不存在时
+# 把 COPY 的空匹配当成错误。以后加依赖时记得把 go.sum 一起提交。
+COPY go.* ./
 RUN go mod download
 
 COPY . .
