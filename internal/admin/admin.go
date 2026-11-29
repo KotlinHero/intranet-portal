@@ -1,9 +1,9 @@
 // Package admin 是站点的管理接口（M1）。
 //
-// 安全模型（两层）：
-//  1. Cloudflare Access 挡住整个门户域名（谁能进来）；
-//  2. 这里的 X-Admin-Token（能改什么）。未配置 ADMIN_TOKEN 时管理接口直接禁用 ——
-//     避免"Access 还没配好就先上了一个公网可写的接口"。
+// 安全模型（三层）：
+//  1. 门户密码会话（PORTAL_PASSWORD）挡住整个门户和所有站点子域；
+//  2. 这里的 X-Admin-Token（能改什么）。未配置 ADMIN_TOKEN 时管理接口直接禁用；
+//  3. agent API 豁免会话，但有自己的 AGENT_TOKEN（fail-closed）。
 package admin
 
 import (

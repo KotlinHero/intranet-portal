@@ -7,7 +7,6 @@ export type EditTarget = {
   name: string;
   target: string;
   entryPath: string;
-  agentId: string;
 };
 
 type Props = {
@@ -22,7 +21,6 @@ export default function SiteForm({ editing, onSubmit, onCancel }: Props) {
   const [name, setName] = useState(editing?.name ?? '');
   const [target, setTarget] = useState(editing?.target ?? '');
   const [entryPath, setEntryPath] = useState(editing?.entryPath ?? '');
-  const [agentId, setAgentId] = useState(editing?.agentId ?? '');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
 
@@ -31,7 +29,7 @@ export default function SiteForm({ editing, onSubmit, onCancel }: Props) {
     setBusy(true);
     setErr('');
     try {
-      await onSubmit({ slug, name, target, entryPath, agentId });
+      await onSubmit({ slug, name, target, entryPath });
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -85,15 +83,6 @@ export default function SiteForm({ editing, onSubmit, onCancel }: Props) {
           placeholder="/demo/index.html"
         />
         <small>点卡片直接落到这里；留空则访问站点根路径</small>
-      </label>
-
-      <label>
-        站点机 ID
-        <input
-          value={agentId}
-          onChange={(e) => setAgentId(e.target.value)}
-          placeholder="留空 = 由唯一一台 agent 认领"
-        />
       </label>
 
       {err ? <div className="form-err">{err}</div> : null}

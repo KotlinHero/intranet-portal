@@ -22,6 +22,7 @@ import (
 	"github.com/KotlinHero/intranet-portal/internal/agentdist"
 	"github.com/KotlinHero/intranet-portal/internal/agents"
 	"github.com/KotlinHero/intranet-portal/internal/audit"
+	"github.com/KotlinHero/intranet-portal/internal/auth"
 	"github.com/KotlinHero/intranet-portal/internal/config"
 	"github.com/KotlinHero/intranet-portal/internal/probe"
 	"github.com/KotlinHero/intranet-portal/internal/proxy"
@@ -71,6 +72,20 @@ func run(cfg *config.Config, log *slog.Logger) error {
 
 	handler := proxy.New(cfg, store, log, nil) // 先占位，构造完 UI 再回填
 
+	session := auth.New(auth.Config{
+		Password:     cfg.AuthPassword,
+		Secret:       cfg.AuthSessionSecret,
+		PortalHost:   cfg.PortalHost,
+		BaseDomain:   cfg.BaseDomain,
+		CookieDomain: cfg.AuthCookieDomain,
+		TTL:          cfg.AuthSessionTTL,
+		Secure:       cfg.PublicScheme == "https",
+	}, log)
+	if !session.Enabled() {
+		log.Warn("PORTAL_PASSWORD 为空：登录保护未启用（生产环境必须配置）")
+	}
+	handler.SetSession(session)
+
 	reg, err := agents.Open(filepath.Join(cfg.DataDir, "agents.json"))
 	if err != nil {
 		return fmt.Errorf("加载 agent 登记表失败: %w", err)
@@ -84,16 +99,21 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		log.Info("站点清单已变更", "revision", store.Revision(), "sites", len(store.List()))
 	}
 	adminCtl := admin.New(store, al, cfg.AdminToken, onChange, log)
+	dist := agentdist.New(cfg.AgentDistDir)
 	agentCtl := agentapi.New(agentapi.Config{
 		Token:              cfg.AgentToken,
-		Uplink:             agentapi.Uplink{User: cfg.UplinkUser, Host: cfg.UplinkHost, Port: cfg.UplinkPort},
+		Uplink:             agentapi.Uplink{User: cfg.UplinkUser, Host: cfg.UplinkHost, Port: cfg.UplinkPort, HostKeys: cfg.UplinkHostKeys},
 		AuthorizedKeysPath: cfg.AuthorizedKeysPath,
-		Dist:               agentdist.New(cfg.AgentDistDir),
+		Dist:               dist,
 		UpdateMode:         cfg.AgentUpdateMode,
 		MinSupported:       cfg.AgentMinSupported,
 	}, store, reg, notifier, log)
 
-	ui := webui.Handler(cfg, store, checker, func(mux *http.ServeMux) {
+	ui := webui.Handler(cfg, store, checker, webui.Options{
+		Dist:       dist,
+		Agents:     reg,
+		AgentToken: cfg.AgentToken,
+	}, func(mux *http.ServeMux) {
 		adminCtl.Register(mux)
 		agentCtl.Register(mux)
 	})

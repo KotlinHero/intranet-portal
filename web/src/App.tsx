@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, ApiError, getToken, setToken, type Site, type SiteInput } from './api';
+import { api, ApiError, getToken, setToken, type AgentStatus, type Site, type SiteInput } from './api';
 import SiteCard from './components/SiteCard';
 import SiteForm, { type EditTarget } from './components/SiteForm';
 
@@ -17,6 +17,7 @@ const REFRESH_MS = 5000;
 
 export default function App() {
   const [sites, setSites] = useState<Site[]>([]);
+  const [agents, setAgents] = useState<AgentStatus[]>([]);
   const [portal, setPortal] = useState<{ host: string; version: string } | null>(null);
   const [generatedAt, setGeneratedAt] = useState('');
   const [error, setError] = useState('');
@@ -31,10 +32,11 @@ export default function App() {
 
   const load = useCallback(async () => {
     try {
-      const data = await api.sites();
+      const [data, agentData] = await Promise.all([api.sites(), api.agents().catch(() => null)]);
       setSites(data.sites);
       setPortal(data.portal);
       setGeneratedAt(data.generatedAt);
+      if (agentData) setAgents(agentData.agents);
       setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -118,7 +120,6 @@ export default function App() {
       name: rec?.name ?? site.name,
       target: rec?.target ?? '',
       entryPath: rec?.entryPath ?? '',
-      agentId: rec?.agentId ?? '',
     });
     setFormOpen(true);
   }
@@ -128,7 +129,6 @@ export default function App() {
       const patch: Partial<SiteInput> = {
         name: input.name,
         entryPath: input.entryPath,
-        agentId: input.agentId,
       };
       if (input.target && input.target !== editing.target) patch.target = input.target;
       await api.updateSite(editing.slug, patch);
@@ -159,6 +159,7 @@ export default function App() {
 
   const upCount = sites.filter((s) => s.enabled && s.status.up).length;
   const enabledCount = sites.filter((s) => s.enabled).length;
+  const agentsOnline = agents.filter((a) => a.online).length;
 
   return (
     <div className="app">
@@ -169,7 +170,11 @@ export default function App() {
           <span className="muted">{portal?.host}</span>
         </div>
         <div className="header-right">
+          <AgentChips agents={agents} />
           <span className="muted">{enabledCount ? `${upCount}/${enabledCount} 在线` : '无启用站点'}</span>
+          <a className="ghost-link" href="/agent">
+            部署 agent
+          </a>
           {adminUnlocked ? (
             <button className="ghost" onClick={lock}>
               退出管理
@@ -202,6 +207,13 @@ export default function App() {
       </section>
 
       {error ? <div className="banner err">加载失败：{error}</div> : null}
+
+      {agents.length > 0 && agentsOnline === 0 ? (
+        <div className="banner warn">
+          所有站点机都离线了，站点卡片会全部变红。检查那台机器上的 intranet-agent 服务：
+          <code>sc query intranet-agent</code>
+        </div>
+      ) : null}
 
       {formOpen ? (
         <SiteForm
@@ -253,5 +265,53 @@ export default function App() {
         <span>{generatedAt ? new Date(generatedAt).toLocaleTimeString() : ''}</span>
       </footer>
     </div>
+  );
+}
+
+// ago 把 ISO 时间转成"3 秒前"。心跳间隔 15 秒，所以秒级足够。
+function ago(iso?: string): string {
+  if (!iso) return '从未心跳';
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return '';
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  if (s < 60) return `${s} 秒前`;
+  if (s < 3600) return `${Math.round(s / 60)} 分钟前`;
+  if (s < 86400) return `${Math.round(s / 3600)} 小时前`;
+  return `${Math.round(s / 86400)} 天前`;
+}
+
+// AgentChips 是"这台门户现在有没有站点机在线"的唯一可见入口。
+// 装完 agent 刷新首页就该看到它，不用靠"加站点再等卡片变绿"来猜。
+function AgentChips({ agents }: { agents: AgentStatus[] }) {
+  if (agents.length === 0) {
+    return (
+      <a className="agent-chip off" href="/agent" title="还没有站点机接入">
+        <span className="pill off" />
+        尚未安装 agent
+      </a>
+    );
+  }
+  return (
+    <>
+      {agents.map((a) => (
+        <a
+          key={a.agentId}
+          className={`agent-chip ${a.online ? 'up' : 'down'}`}
+          href="/agent"
+          title={[
+            a.agentId,
+            a.remote,
+            a.sites?.length ? `${a.sites.length} 条隧道` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        >
+          <span className={`pill ${a.online ? 'up' : 'off'}`} />
+          {a.label || a.agentId}
+          {a.version ? <span className="muted"> v{a.version}</span> : null}
+          <span className="muted"> · {a.online ? ago(a.lastSeen) : `离线 ${ago(a.lastSeen)}`}</span>
+        </a>
+      ))}
+    </>
   );
 }

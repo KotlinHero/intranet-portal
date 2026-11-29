@@ -31,8 +31,8 @@ uplink:
   host: 203.0.113.10
   port: 22
   user: tunnel
-  # portal 直接维护的 authorized_keys（A 上的绝对路径）
-  authorized_keys: /home/tunnel/.ssh/authorized_keys
+  # portal 直接维护的 authorized_keys 所在目录（A 上的绝对路径，挂进容器）
+  authorized_keys_dir: /home/tunnel/.ssh
   # 云厂商控制台里的安全组：只放行 ssh 端口；隧道端口（20000+）不应对公网开放
   security_group_open_ports: [22]
 

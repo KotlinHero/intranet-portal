@@ -103,3 +103,31 @@
 我自己的 SSH 也被打断过两次）。
 
 建议：装 `fail2ban`；`PasswordAuthentication no`（现在只允许密钥）；考虑把 sshd 换到高位端口。
+
+---
+
+## 2026-11-29（P0 门户上线）
+
+- 新建 `/opt/intranet-portal`：源码从本仓库 HEAD 以 tar 方式放到 `/root/intranet-portal-src`（无 `.git`），
+  用 `deploy/install.sh --with-backup-cron` 部署；以后升级需重新传源码再重跑。
+- A 到 Docker Hub / gcr.io 直连超时：先用 `docker.m.daocloud.io`、`gcr.m.daocloud.io` 拉基础镜像并 retag
+  （`node:22-alpine`、`golang:1.25-alpine`、`gcr.io/distroless/static-debian12:nonroot`），再本地 build。
+- 镜像 16.8MB（`version=dev`，未打 tag）；容器 host 网络 + 只读根，`compose ps` healthy，`-healthcheck` 通过。
+- `.env` 随机生成 ADMIN/AGENT 令牌（600）；`AUTHORIZED_KEYS_DIR` 挂载 `/home/tunnel/.ssh`。
+  实测 `/api/agent/register` 能把公钥写进宿主 `authorized_keys` 的托管段（测试 agent 已清理）。
+- 门户经 cloudflared `nav.<base-domain> → 127.0.0.1:9000` 公网返回 200。
+- ingress 增加 `intranet.<base-domain>` 与 `*.<base-domain> → 127.0.0.1:9000`，`cloudflared tunnel ingress validate`
+  通过；重启后 `opengym` 与裸域仍 200。但 `intranet`/随机子域走 DNS 通配 A 直连源站，返回 521 ——
+  需把 `*` 改成指向 tunnel 的 CNAME（TODO #6）；门户 `.env` 暂用 `nav`。
+- cloudflared metrics 从 `*:20241` 收回 `127.0.0.1:20241`；公网监听只剩 22。
+- 备份：`/etc/cron.d/intranet-portal-backup` 每日 03:30；手动执行产出 `data-YYYY-MM-DD.tar.gz` 成功。
+- P1 已做：`GatewayPorts no`、`PasswordAuthentication no`、`PermitRootLogin prohibit-password`
+  （drop-in `10-portal-hardening.conf`）；实测密钥可登录、密码被拒。fail2ban sshd jail 启动
+  （bantime 1h / findtime 10m / maxretry 5），启动时封了 2 个爆破 IP。
+- **门户内置登录（替代 Cloudflare Access，ADR-0003）**：新增 `/login`；`.env` 生成
+  `PORTAL_PASSWORD`/`SESSION_SECRET`（600）。会话 Cookie `intranet_portal_session`（HttpOnly/Secure/Lax，
+  Domain=`.<base-domain>`，7 天）覆盖门户与所有站点子域；豁免 `/healthz`、`/api/agent/*`、`/api/admin/*`。
+- 门户域名切到 `intranet.<base-domain>`；`nav.<base-domain>` 未登录会跳 intranet 登录（登录后 404）。
+- 实测：未登录 302、错密码 401、正确密码 302 + Cookie、门户/`/api/sites` 200、logout 302；
+  `opengym` 与裸域仍 200。
+- 未做：安全组 40010（见 TODO P1）；Cloudflare Access 不再需要。

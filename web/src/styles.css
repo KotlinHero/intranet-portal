@@ -106,3 +106,23 @@ footer {
   display: flex; align-items: center; gap: .35rem;
   margin-top: 2rem; color: var(--muted); font-size: .78rem;
 }
+
+/* 站点机（agent）状态：首页顶栏一行，点进去是部署/下载页。 */
+.agent-chip {
+  display: inline-flex; align-items: center; gap: .4rem;
+  padding: .25rem .65rem; border-radius: 999px;
+  border: 1px solid var(--line); background: rgba(0,0,0,.18);
+  font-size: .8rem; text-decoration: none; color: inherit; white-space: nowrap;
+}
+.agent-chip:hover { background: var(--panel-hover); border-color: #2f4a6d; }
+.agent-chip.up { border-color: rgba(34,197,94,.35); }
+.agent-chip.down { border-color: rgba(239,68,68,.35); }
+.agent-chip.off { color: var(--muted); border-style: dashed; }
+
+.ghost-link { font-size: .82rem; color: var(--muted); text-decoration: none; }
+.ghost-link:hover { color: var(--text); }
+
+.banner.warn {
+  background: rgba(245,158,11,.12); border: 1px solid rgba(245,158,11,.35); color: #fcd34d;
+}
+.banner code { font-family: ui-monospace, Consolas, monospace; margin-left: .4rem; }

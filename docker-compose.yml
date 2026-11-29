@@ -30,11 +30,20 @@ services:
       ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN in .env}
       # agent 接口 + 上行目标
       AGENT_TOKEN: ${AGENT_TOKEN:?set AGENT_TOKEN in .env}
+      # 门户内置密码登录（替代 Cloudflare Access）
+      PORTAL_PASSWORD: ${PORTAL_PASSWORD:?set PORTAL_PASSWORD in .env}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      AUTH_SESSION_TTL: ${AUTH_SESSION_TTL:-168h}
+      AUTH_COOKIE_DOMAIN: ${AUTH_COOKIE_DOMAIN:-}
       UPLINK_USER: ${UPLINK_USER:-tunnel}
       UPLINK_HOST: ${UPLINK_HOST:?set UPLINK_HOST in .env}
       UPLINK_PORT: ${UPLINK_PORT:-22}
-      # portal 直接维护 A 上 tunnel 账号的 authorized_keys
-      AUTHORIZED_KEYS_PATH: ${AUTHORIZED_KEYS_PATH:-/home/tunnel/.ssh/authorized_keys}
+      # A 的 SSH host key（下发给 agent 写 known_hosts；默认读 /data/uplink_host_keys）
+      UPLINK_HOST_KEYS: ${UPLINK_HOST_KEYS:-}
+      UPLINK_HOST_KEYS_FILE: ${UPLINK_HOST_KEYS_FILE:-/data/uplink_host_keys}
+      # portal 直接维护 A 上 tunnel 账号的 authorized_keys：
+      # 容器内固定这个路径，宿主目录由 AUTHORIZED_KEYS_DIR 挂载进来。
+      AUTHORIZED_KEYS_PATH: /home/tunnel/.ssh/authorized_keys
       # 自动更新：把 agent 二进制放进 ./data/agent/
       AGENT_DIST_DIR: /data/agent
       AGENT_UPDATE_MODE: ${AGENT_UPDATE_MODE:-auto}
@@ -44,6 +53,9 @@ services:
       # 可写：M1 起网页会写 sites.json / audit.log / agents.json，
       # M3 起还要放 agent 二进制（data/agent/）
       - ./data:/data
+      # 不挂载的话，register 只会写进容器的只读层（read_only 下直接失败），
+      # 宿主上的 authorized_keys 不会变。
+      - ${AUTHORIZED_KEYS_DIR:-/home/tunnel/.ssh}:/home/tunnel/.ssh
 
     read_only: true
     # 需要写宿主上的 authorized_keys 时，容器用户必须对那个目录有写权限；

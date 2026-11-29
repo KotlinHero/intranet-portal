@@ -1,6 +1,9 @@
 # 系统设计（双项目）：intranet-portal + 站点客户端
 
-> 状态：**已开工**。M0（门户反代 + 导航页）已完成并在真实站点上验证；客户端骨架已建（`intranet-agent`，Go 1.20）。
+> 状态：**开发完成（M0–M3），待上线**。门户与客户端（`intranet-agent`，Go 1.20）均已实现，
+> 并在真实站点与本机假上游上验证过；剩余工作是部署与安全收口，见 `TODO.md` 的 P0/P1。
+> **2026-11-29 修订**：认证已由 Cloudflare Access 改为门户内置密码登录（见 `ADR-0003.md`）；
+> 下文提到 Access 的段落是当时的方案/备选，agent 的 CF Service Token 仍可选但非必需。
 > 本文只定"边界、契约、阶段"，实现细节见各仓库 `docs/`。
 > 相关文档：`SCENARIO-REVIEW.md`（为什么这么走）、`PORTAL-DESIGN.md`（单站可行性实测）、`OPS-LOG.md`（A 上已做的变更）。
 
@@ -19,7 +22,7 @@
 |---|---|---|
 | 跑在哪 | A（云端，Docker） | B（内网 Win7 台式机，Windows 服务） |
 | 技术栈 | **Go**（反代/注册/探活/API）+ **React(Vite)+TS**（导航页） | 待定（见 §8）：Go 1.20 静态 exe / C# .NET 4.8 / 现有 Python |
-| 对外形态 | `intranet.example.com`（Cloudflare Access 后面） | 无入站；只向外发 SSH 和 HTTPS |
+| 对外形态 | `intranet.example.com`（Cloudflare 后面，门户自带登录） | 无入站；只向外发 SSH 和 HTTPS |
 | 职责 | 站点清单（source of truth）、按 Host 反代、导航页、探活、审计 | 维持 `ssh -R` 进程、按期望状态增删、上报状态 |
 | 不做什么 | 不跑隧道、不碰内网、不管理 SSH 密钥 | 不做 UI（长在门户上）、不做反代、不存站点清单 |
 
@@ -29,7 +32,7 @@
                        使用者（2 人）
                             │ https://intranet.example.com
                             ▼
-        ┌──────────────────── Cloudflare（Access 认证 + TLS）────────────────────┐
+        ┌──────────────────────── Cloudflare（TLS）────────────────────────────┐
         │  intranet.example.com      → tunnel                                │
         │  demo.example.com         → tunnel                                │
         │  （其余 *.example.com 兜底 → tunnel）                              │
@@ -46,7 +49,7 @@
         │  sshd：127.0.0.1:<port> ← ssh -R（每站点一条）   │
         └───────────────────────┬─────────────────────────┘
                                 ▲ SSH（B 主动出站，密钥认证）
-                                │ HTTPS（拉期望状态 / 报状态，Access Service Token）
+                                │ HTTPS（拉期望状态 / 报状态，X-Agent-Token）
         ┌───────────────────────┴─────────────────────────┐
         │  B（Win7 台式机）：agent（Windows 服务）          │
         │    · 每站点一个 ssh -N -R 127.0.0.1:p:target     │
@@ -116,7 +119,7 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
 | `GET` | `/api/agent/desired` | 返回该 agent 应有的站点集合 + `revision` |
 | `POST` | `/api/agent/status` | agent 上报：版本、ssh 进程状态、每条隧道的 lastError |
 | `GET` | `/api/sites` | 导航页用（前端 fetch） |
-| `POST` | `/api/healthz` | 容器健康检查（二进制自带子命令，distroless 无 curl） |
+| `GET` | `/healthz` | 容器健康检查（二进制自带子命令，distroless 无 curl；需带 `Host: <portalHost>`） |
 
 ```jsonc
 // GET /api/agent/desired
@@ -128,7 +131,7 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
   "sites": [{ "slug": "demo", "state": "running", "since": "...", "lastError": null }] }
 ```
 
-**认证**：Cloudflare Access **Service Token**（`CF-Access-Client-Id` / `CF-Access-Client-Secret` 两个请求头），由 CF 边缘校验，portal 只额外校验一个 `X-Agent-Token`（防 CF 配置失误时的裸奔）。**不做 OAuth、不做登录页**。
+**认证**（2026-11-29 起，ADR-0003）：门户自带密码登录（`PORTAL_PASSWORD` → HMAC 会话 Cookie，作用域 `.<base-domain>`，**一次登录覆盖门户与所有站点子域**）。`/healthz`、`/api/agent/*`、`/api/admin/*` 豁免会话；agent 仍必须带 `X-Agent-Token`，管理接口仍要 `X-Admin-Token`。不做 OAuth/SSO。
 
 ## 6. 安全模型（必须写死在实现里）
 
@@ -136,7 +139,7 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
 2. **目标地址校验**（在 portal 存记录时）：仅允许 RFC1918 / CGNAT 私有地址 + 端口白名单；拒绝 `127.0.0.1`、`169.254.*`、A 自身网段（防 SSRF）。
 3. **agent 只做加法**：它只会连 `portal:443` 和 `A:22`，不监听任何端口。
 4. **SSH 密钥**：B 上每次一个专用密钥（`tunnel` 账号 + `restrict,permitlisten="127.0.0.1:*"`），不与其他账号共用（`OPS-LOG.md` 里已踩过"同一把密钥能 root 登录"的坑）。
-5. **Access 策略**：`intranet.example.com` —— 2 个邮箱 Allow；`/api/agent/*` —— Service Token Allow。
+5. **认证**：门户 `PORTAL_PASSWORD` 会话覆盖门户与所有站点子域；`/api/agent/*` 用 `AGENT_TOKEN`（可选叠加 Service Token）；`/api/admin/*` 用 `X-Admin-Token`。
 
 ## 7. 阶段计划
 
@@ -189,7 +192,7 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
 | 状态灯 | 门户卡片 | 真值来自 portal 侧 TCP 探活，不靠 agent 自报 |
 | 仪表盘统计 | 门户首页 | 导航页本身就是仪表盘 |
 | GUI 里的活动日志 | 门户「活动」页 + 本地日志文件 | agent 把 `lastError` / 事件上报，网页可见；本地留全量日志 |
-| 设置 → SSH 执行文件路径 | `agent.json` 的 `sshPath` | **机器特有**，必须本地 |
+| 设置 → SSH 执行文件路径 | 默认没有这个设置 | native 进程内 SSH；只有 `sshMode=external` 回退时才需要 `sshPath` |
 | 设置 → 外观主题 | 消失 | web 只有一套主题 |
 | bastions/proxies/settings.json | 门户 `data/sites.json` + 本地 `agent.json` | 前者是清单，后者是机器参数 |
 | 密码 / DPAPI / askpass | **全部消失** | 只保留 SSH 密钥认证 |
@@ -200,16 +203,16 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
 // C:\ProgramData\intranet-agent\agent.json
 {
   "portal": "https://intranet.example.com",
-  "accessClientId": "xxx.access",          // Cloudflare Access Service Token
-  "accessClientSecret": "...",
+  "agentToken": "...",                     // X-Agent-Token（门户下发/安装时填）
   "agentId": "site-a",
-  "sshPath": "C:\Program Files\Git\usr\bin\ssh.exe",   // Win7 上必须显式给
-  "sshKey": "C:\ProgramData\intranet-agent\id_ed25519",
+  "sshMode": "native",                     // 默认；external 才用 ssh.exe
+  "sshKeyPath": "C:/ProgramData/intranet-agent/id_ed25519",
+  "knownHostsPath": "C:/ProgramData/intranet-agent/known_hosts",
   "logLevel": "info"
 }
 ```
 
-上行目标（A 的地址/端口/用户）、站点清单、端口分配 —— **都从 portal 下发**（`GET /api/agent/desired` 里带上 `uplink`）。这样新机器上线只需：装 exe + 填 `portal` + 两个 token + 放好密钥。
+上行目标（A 的地址/端口/用户）、站点清单、端口分配、A 的 host key —— **都从 portal 下发**（`GET /api/agent/desired` 里带上 `uplink`）。这样新机器上线只需：装 exe + 填 `portal` + `agentToken` + 放好密钥；native 模式不需要预装 Git。
 
 **离线要能跑**：agent 把上一次的 desired 结果缓存到本地，portal 不可达时按缓存继续维持隧道（只停止变更），并在恢复后对齐。否则 portal 一维护，所有内网站点集体掉线。
 
@@ -241,7 +244,7 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
 |---|---|---|
 | 界面框架 | WPF/Qt —— **决定选型的主因** | **不存在** |
 | 常驻形态 | 托盘程序（关窗口=断线） | Windows 服务 / 计划任务 |
-| 子进程管理 | 简单 | N 个 `ssh` 进程的监督、退避、静默启动（不能弹黑框） |
+| 子进程管理 | 简单 | native：没有子进程；external 回退才需要监督 N 个 `ssh` 进程、退避、静默启动 |
 | 网络 | 无 | HTTPS + JSON 轮询 + 本地缓存（离线可跑） |
 | 日志 | 界面上显示 | 文件 + Windows 事件日志 + 上报门户 |
 | 交付 | 安装包/绿色版 | 单个产物 + `sc create` |
@@ -263,10 +266,10 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
 
 1. **EOL**：agent 不做服务端、不监听端口、不解析不可信输入，主要风险面是"作为 TLS 客户端连 Cloudflare"。缓解：
    - 依赖锁版本并 vendor（`go mod vendor`），不在服务器上 `go get`；
-   - 只读访问 + Access Service Token，即使 TLS 被降级也拿不到有效凭据；
+   - 只读访问 + X-Agent-Token，即使 TLS 被降级也拿不到有效凭据；
    - 在文档里写明"Win7 退场 = agent 升级到现代 Go 并顺带重写"的迁移路径（代码量小，代价可控）。
-2. **子进程黑框**：服务里 `exec.Command` 起 `ssh.exe` 必须设
-   `SysProcAttr{HideWindow: true, CreationFlags: CREATE_NO_WINDOW}`，否则医院机器上会闪黑框。
+2. **SSH 实现**：默认用 `golang.org/x/crypto/ssh` 在进程内做 `tcpip-forward`，没有子进程，不需要 Git Bash；
+   只有显式回退 `sshMode=external` 时才起 `ssh.exe`，那时才需要 `HideWindow` + `CREATE_NO_WINDOW`。
 
 ### 11.4 两个与语言无关、但决定部署方式的前提（需要你去确认）
 
@@ -283,7 +286,7 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
 
 1. **零运行时依赖** —— 医院主机不给管理员是常态，`scp` 一个文件过去就能跑（若给管理员，`sc create` 注册成服务；不给，就放启动项）；
 2. 交叉编译方便（Windows 上 `GOOS=windows GOARCH=386/amd64` 都行，Win7 32 位也能覆盖）；
-3. 进程监督、HTTP、JSON、ed25519 密钥生成全是标准库，没有第三方依赖树；
+3. HTTP/JSON/ed25519 用标准库，SSH 客户端用 `golang.org/x/crypto/ssh`（已在依赖里），依赖树很小；
 4. 代码量小（~1000 行），两年后要迁到现代 Go 也是机械改动。
 
 如果 §11.4 的第 1 条结果显示 **B 已经装了 4.8、且你有管理员**，那 C# 完全可以替代 Go（工作量接近，且 .NET Framework 仍在安全维护）—— 这时按你更熟的语言选即可。
@@ -299,16 +302,19 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
    通配 DNS  *.example.com CNAME → <tunnel>.cfargotunnel.com   （proxied）
    cloudflared ingress:  intranet.* 和 *.example.com → 127.0.0.1:9000
    portal 容器（host 网络，绑 127.0.0.1:9000）
-   Access:  intranet.* → Allow(2 个邮箱)；/api/agent/* → Service Token
+   认证:    intranet.* → 门户密码登录（会话 Domain=.<base-domain>）；/api/agent/* → AGENT_TOKEN
    sshd: GatewayPorts no（隧道口只绑回环）
 
-② B 机接入（一次性，一条命令）
-   intranet-agent install --portal https://intranet.example.com --token <CF Service Token>
-     ├ 生成 ed25519 密钥对
-     ├ POST 公钥到 /api/agent/key      → portal 直接写 A 上的 authorized_keys
-     ├ 写 agent.json（portal / token / agentId / sshPath / key 路径）
+② B 机接入（一次性）
+   intranet-agent keygen
+   intranet-agent init --portal https://intranet.example.com --agent-token <token>
+   intranet-agent install
+     ├ 生成 ed25519 密钥对（keygen 同时写 .pub）
+     ├ 写 agent.json（portal / token / agentId / sshMode / key 路径）
+     ├ 服务启动后 register → portal 写 A 上的 authorized_keys
      ├ sc create intranet-agent       → 注册为 Windows 服务
      └ check：HTTPS 通、SSH 认证通、能绑回环端口 → 打印结果
+   默认 native：进程内 SSH，不需要 Git Bash；external 回退才要 ssh.exe
    此时建立的是【控制面连接】（HTTPS 心跳/长轮询），还没有数据面隧道
 
 ③ 加一个内网网站（日常）
@@ -356,16 +362,16 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
 
 | # | 决策 |
 |---|---|
-| D1 | 拓扑：CF(Access) → cloudflared → portal(host 网络,127.0.0.1:9000) → 127.0.0.1:<port> → ssh -R → B → C |
+| D1 | 拓扑：CF(TLS) → cloudflared → portal(host 网络,127.0.0.1:9000) → 127.0.0.1:<port> → ssh -R → B → C |
 | D2 | 门户 `intranet-portal`（Go + React/Vite/TS，Docker）；客户端 `intranet-agent`（Go 1.20 单 exe） |
 | D3 | 域名：门户 `intranet.example.com`；站点**平级** `<slug>.example.com` |
 | D4 | portal 是清单唯一真相；agent 拉期望状态（长轮询）+ 上报状态，无注册/注销事务 API |
 | D5 | 每站点一条独立 `ssh -N -R 127.0.0.1:<port>:<target>`，增删互不影响 |
-| D6 | 配置归属：站点级在 web；机器级（portal 地址/两个 token/agentId/sshPath/key 路径）在 `agent.json`；上行目标由 portal 下发 |
+| D6 | 配置归属：站点级在 web；机器级（portal 地址/agentToken/agentId/sshMode/key 路径；external 才有 sshPath）在 `agent.json`；上行目标由 portal 下发 |
 | D7 | 客户端无 GUI，只有 CLI：`keygen/init/check/install/uninstall/status/logs` |
-| D8 | 认证：SSH 只用密钥；agent↔portal 用 CF Access Service Token + 本地 `X-Agent-Token` |
+| D8 | 认证：SSH 只用密钥；门户用 `PORTAL_PASSWORD` 会话；agent↔portal 用 `X-Agent-Token`（可选叠加 CF Service Token） |
 | D9 | 密钥自动化：agent 生成密钥 → POST 公钥 → **portal 直接写 A 上 `/home/tunnel/.ssh/authorized_keys`** |
-| D10 | Access：`*.example.com` 通配应用 Allow 两个邮箱；`stack.`/`www.`/apex 各建 Bypass |
+| D10 | 认证：门户内置密码登录（PORTAL_PASSWORD，会话覆盖 `*.<base-domain>`）；agent 用 `X-Agent-Token`，可选叠加 CF Service Token |
 | D11 | 端口：portal 分配 `20000–29999`，落库固定；建站时检测冲突并顺延 |
 | D12 | 探活：portal 侧 TCP connect `127.0.0.1:<port>`，作为卡片状态真值 |
 | D13 | 隧道未就绪时 portal 返回"正在连接"页面并自动刷新，不返回 502 |
@@ -376,7 +382,7 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
 | # | 待定项 | 建议默认值 | 需在 |
 |---|---|---|---|
 | O1 | agentId 从哪来 | `install` 时传 `--agent-id`，缺省取主机名；portal 首次见到即建档 | M2 前 |
-| O2 | A 的 host key 校验方式 | `install` 时由 portal 下发 A 的 `known_hosts` 行，避免 TOFU 首连风险 | M2 前 |
+| O2 | A 的 host key 校验方式 | ✅ 已实现：portal 从 `data/uplink_host_keys` / `UPLINK_HOST_KEYS` 下发，agent 写 `known_hosts` 后严格校验；没配时 TOFU | M2 前 |
 | O3 | agent 升级方式 | 手工 `scp` 覆盖 + `sc stop/start`（1–2 台不值得做自更新） | M2 后 |
 | O4 | 服务运行账号 | LocalSystem + `C:\ProgramData\intranet-agent` 目录 ACL 收紧 | M2 前 |
 | O5 | 审计粒度 | 只记站点变更（谁改的来自 CF Access 的 email 头）+ agent 事件；不记每个 HTTP 请求 | M1 前 |
@@ -389,10 +395,10 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
 
 | # | 假设 | 验证方式 | 失败后果 |
 |---|---|---|---|
-| V1 | **Access 支持通配主机 + 更具体的主机 Bypass 优先** | 在 CF 后台/API 建好后用无痕窗口分别访问 `intranet.` / `stack.` / 随机子域 | 退回"每站点建 Access 应用"（多一次 API 调用） |
+| V1 | ~~Access 支持通配主机~~ 已作废：认证改走门户内置登录（ADR-0003），不再需要每站点 Access 应用 | — | — |
 | V2 | **demo 登录不需要 IE/ActiveX 插件** | 拿真实账号在 Chrome/Edge 里走完登录 + 一个业务操作 | 需要 IE 内核 + 直连模式，导航方案对这类站点失效 |
 | V3 | **Cloudflare 100 秒响应上限**不影响内网系统（导出/长同步） | 实测一次大文件导出/长请求 | 需要为这类操作用直连或分片 |
-| V4 | Win7 上 Git Bash 的 `ssh.exe` 支持 `-o ServerAliveInterval` / `ExitOnForwardFailure` / `StrictHostKeyChecking=accept-new` | 在 B 上 `ssh -V` + 跑一次 `check` | 降级为 `ssh-rsa` 老参数或改用自带 SSH 实现 |
+| V4 | ~~Win7 的 Git Bash ssh 参数~~ 默认 native 已不依赖它；external 回退仍需 `-o ServerAliveInterval` / `ExitOnForwardFailure` / `accept-new` | 在 B 上 `ssh -V` + `check`（仅 external） | 不用 external；或改用 native |
 | V5 | B 机有管理员权限（能 `sc create`） | `whoami /groups` 看 Administrators | 只能用启动项，重启后需人工登录 |
 
 ---
@@ -479,3 +485,103 @@ Windows 允许**重命名**运行中的 exe，但不允许删除/覆盖。所以
 ### 15.5 为什么不让 agent 走 GitHub/对象存储下载
 
 A 到大陆的公网质量差（你们 `update.sh` 里在 ghcr 上踩过 10KB/s），而 **portal 就在 A 上**，走 Cloudflare Tunnel 下载是同一台机器出网；如果实测慢，还可以让 agent 用已有的 SSH 通道下载（给 `tunnel` 配一个 `command=` 只允许取指定文件的账号）。先按 HTTPS 实现，留这个后路。
+
+## 16. agent 的首次安装：从门户下一个 exe，双击即可
+
+自动更新（§15）解决"已经在跑的 agent 怎么升级"，**首次安装**是另一条路径，且发生在
+现场（Win7 台式机、可能是 32 位、可能没有 Git、只有浏览器和远程指导）。
+
+### 16.1 决定：下载物就是一个 exe，且就是 agent 本体
+
+不额外做安装器，也不打包 zip/bat。理由：
+
+| 方案 | 问题 |
+|---|---|
+| zip（exe + install.bat + README） | 解压、bat 编码（cmd 的代码页）、Chrome 对 exe 的拦截都得逐个解释；多文件就会丢文件 |
+| 单独的 installer.exe（内嵌 agent） | 多一个产物要跟版本同步；内嵌等于存两份 8MB |
+| **agent 本体（选中）** | agent 是**控制台子系统**程序，双击天然弹终端；`setup` 子命令承载全部安装逻辑 |
+
+所以 `agentdist` 里的那个 exe 既是自动更新的包，也是首次安装的包 —— 页面上显示的
+sha256 就是你要装的字节，不存在版本漂移。
+
+### 16.2 安装流程（幂等，可反复执行）
+
+```
+keygen（有则保留）→ 复制自身到 %ProgramData%\intranet-agent → 写 agent.json
+→ 诊断（拉 desired + SSH 握手 + 申请端口，失败不阻塞）→ 安装/重启服务
+```
+
+几个硬性细节：
+
+1. **必须先把自己复制到数据目录再注册服务**。服务注册的是 `os.Executable()`，自动更新
+   用 `filepath.Dir(exe)` 当 DataDir；从 `Downloads` 直接 install 会导致"用户清下载目录服务就废"。
+2. **覆盖旧 exe 前先停服务**：Windows 上运行中的 exe 不能被 rename 覆盖。
+3. **控制台切 UTF-8**（`SetConsoleOutputCP(65001)`）：Win7 中文版是 cp936，Go 输出是 UTF-8。
+4. **非管理员时自提权**：`ShellExecute(verb="runas")` 拉一个提权的自己，参数原样带过去。
+5. **失败不装死服务**：诊断失败只打印原因，服务照装 —— 它自己会重连。
+
+### 16.3 分发入口放在登录之后
+
+`GET /agent`（页面）、`GET /agent/download?arch=`（exe）、`GET /api/agents`（在线状态）
+都在会话保护里，**没有给 `/agent*` 开登录豁免**（安全模型 §6 / AGENTS.md 硬规则 #11 不变）。
+
+- 页面用服务端模板渲染：收藏 `/agent` 后点开 → 登录 → 直接下载，不需要先进首页。
+- 页面顺带展示 `AGENT_TOKEN`（折叠）与已登记 agent 的在线状态，装完能立刻确认。
+- 32 位排前面并注明"64 位系统也能跑"，因为拿错架构的表现是"不是有效的 Win32 应用程序"。
+
+### 16.4 站点归属：不需要手填 agentId
+
+当前 `desired` 把**所有启用站点**下发给每台 agent，`site.agentId` 只是登记字段（表单已移除）。
+单站点机部署下这等价于"自动认领"。多站点机需要真正的归属过滤时再改契约：
+`desired` 带上 `agentId`，服务端按 `site.agentId` 过滤，空值交给唯一在线的那台。
+
+## 17. 持续交付：合并 PR 即上线（推模式）
+
+### 17.1 为什么是 CI 推，而不是 A 拉
+
+A 在国内，`git clone` / `ghcr pull` 到 GitHub 的通路就是 OPS-LOG 里记的那个坑。
+GitHub Actions 的 runner 在 GitHub 内网，**把源码打 tar 推给 A** 是最短、最稳的一条路：
+
+```
+PR ──▶ Actions: gofmt/vet/test + 前端产物一致性
+合并 main ──▶ Actions ──tar──▶ ssh deploy@A ──▶ /usr/local/bin/portal-deploy
+                                               └─ 换源码 → 构建镜像 → 重启 → 60s 健康检查
+                                                  └─ 失败 → 用 rollback tag 恢复旧镜像
+```
+
+A 侧只需要 22 端口可达（已经可达，密码登录已关、fail2ban 在跑），且**不需要**出网到 GitHub。
+
+### 17.2 安全边界：`authorized_keys` 里只有强制命令
+
+```
+command="sudo -n /usr/local/bin/portal-deploy",no-pty,no-port-forwarding,... ssh-ed25519 AAAA... portal-ci
+```
+
+- 泄露 secret 的攻击者最多能"部署一次 main 最新代码"，拿不到 shell、不能转发端口。
+- sudoers 只放行两个固定绝对路径，所以 **root 侧脚本不能随仓库变化** ——
+  `deploy/ci-deploy.sh` 是安装源，装到 `/usr/local/bin` 后由人工重跑 `ci-setup-a.sh` 才更新。
+- 必须承认的信任边界：合并进 main 的 `deploy/install.sh` 会以 root 在 A 上跑（要它构建/重启）。
+  **分支保护 + CI 必过 + PR 评审**是这条链上唯一的防线，不可省。
+- `DEPLOY_KNOWN_HOSTS` 固定 A 的 host key，不用 `StrictHostKeyChecking=no`。
+
+### 17.3 agent 的版本号：被比较逻辑反过来约束
+
+`internal/agentdist.CompareVersions` 只比前 3 段数字，后缀走字典序。因此 CI 用
+
+| 触发 | 版本 |
+|---|---|
+| 合并到 main | `0.4.<GITHUB_RUN_NUMBER>`（仓库级单调递增，永不回退） |
+| 打 tag `vX.Y.Z` | `X.Y.Z` |
+
+不能用的写法：`-dev.9`/`-rc1` 之类后缀（`dev.9 > dev.12`）、`+<build>`（会被丢弃）、
+四段式（第 4 段不参与比较）。**每次合并都会发版**，所以 Win7 那台会在夜间更新窗口自动升级；
+要停就设 `AGENT_UPDATE_MODE=hold`（已有）。
+
+### 17.4 回滚
+
+`portal-deploy` 在构建前把当前镜像打成 `intranet-portal:rollback`；`install.sh` 失败
+（构建失败或 60s 内健康检查不过）就把它切回去并 `up -d --no-build`，workflow 同时变红。
+源码上一版留在 `/opt/intranet-portal-src.prev`，方便人工对照。
+
+agent 侧没有"回滚"概念：上传的 exe 只有在门户 `/agent` 页面被点击、或 agent 自动更新时才生效，
+把坏文件从 `data/agent/` 删掉即可退回上一版本（agentdist 永远挑最高版本）。

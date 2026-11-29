@@ -8,7 +8,7 @@
 外加导航页、站点管理、agent 接口、二进制分发。
 
 ```
-使用者 → Cloudflare(Access) → cloudflared(host 网络) → portal(127.0.0.1:9000)
+使用者 → Cloudflare → cloudflared(host 网络) → portal(127.0.0.1:9000, 密码登录)
                                     → 127.0.0.1:<localPort> → ssh -R → agent → 内网网站
 ```
 
@@ -19,8 +19,10 @@ make web          # 构建前端 → internal/webui/static（go:embed 的来源�
 make build        # 构建二进制（依赖 web 产物）
 make test         # go test ./...
 make vet fmt
-bash scripts/smoke.sh   # 端到端自测：起假上游 + portal，12 项断言
+bash scripts/smoke.sh   # 端到端自测：起假上游 + portal，16 项断言（含 agent 分发）
 docker compose up -d --build
+sudo ./deploy/install.sh --uplink-host <A> --base-domain <域名>   # A 上安装/升级（幂等，见 --help）
+sudo ./deploy/ci-setup-a.sh --portal-key <pub> --agent-key <pub>  # A 上一次性开启 CI 自动部署（幂等；默认写 root 的强制命令密钥）
 ```
 
 本地跑（`Host` 决定路由，必须带对）：
@@ -38,13 +40,17 @@ cmd/portal/          启动、优雅退出、-healthcheck、请求日志
 internal/sites/      清单（校验/原子写/mtime 热加载）+ target 白名单
 internal/proxy/      按 Host 分发、Host 透传、Location 改写、连接中页面
 internal/probe/      TCP 探活（3s 缓存）
-internal/webui/      门户自身 mux + 内嵌前端（static/ 由 Vite 生成）
+internal/webui/      门户自身 mux + 内嵌前端（static/ 由 Vite 生成）+ /agent 部署页与下载
 internal/admin/      站点 CRUD + X-Admin-Token
 internal/agents/     agent 登记表（心跳只放内存）
 internal/agentapi/   desired 长轮询 / status / register / 二进制分发
 internal/agentdist/  data/agent/ 目录里的版本扫描与 sha256
 internal/audit/      变更审计（JSONL）
 web/                 Vite + React + TS（产物写入 internal/webui/static）
+.github/workflows/   CI：PR 跑 vet/test + 前端产物一致性；合 main 自动部署到 A
+deploy/ci-deploy.sh        A 侧：收源码 tar → 构建 → 健康检查 → 失败回滚（装到 /usr/local/bin）
+deploy/ci-agent-receive.sh A 侧：收 agent exe → 校验文件名 → 落 data/agent（装到 /usr/local/bin）
+deploy/ci-setup-a.sh       A 侧一次性配置：deploy 用户 + 强制命令 + sudoers
 ```
 
 ## 脱敏约定
@@ -65,6 +71,11 @@ web/                 Vite + React + TS（产物写入 internal/webui/static）
 8. **写清单必须 bump `revision`** 并触发 `notifier.Bump()`，agent 的长轮询靠它。写文件用原子替换（temp + rename）。
 9. **长轮询语义**：不带 `wait` = 立即返回（首次同步要快）；带 `wait` 才挂起，上限 `LongPollMax`。
 10. **`authorized_keys` 只改托管段**（`# BEGIN intranet-portal managed` … `# END`），手工密钥必须保留。
+11. **门户和所有站点子域都受会话保护**（`PORTAL_PASSWORD`）：只有 `/healthz`、`/api/agent/*`
+    和 `/api/admin/*` 豁免。后两者分别用 `AGENT_TOKEN` / `X-Admin-Token` 把关（fail-closed），
+    不要给其他路径开豁免。`/agent`（部署页 + exe 下载）**故意不豁免** —— 下载物里
+    展示着 `AGENT_TOKEN`，匿名可达等于把令牌发出去。`internal/proxy/auth_test.go`
+    的 `TestAgentDownloadRequiresLogin` 锁着这条。
 
 ## 坑（都踩过）
 
@@ -77,12 +88,19 @@ web/                 Vite + React + TS（产物写入 internal/webui/static）
 - **写 `authorized_keys` 需要容器对目标目录有写权限**，所以 compose 默认 `user: "0"`；只在本机回环上服务，风险可控。
 - **本机 `curl -d` 发中文**在 GBK 控制台会把名字写坏；测 UTF-8 用 `--data-binary @file`。
 - **`pkill -f portal` 会杀掉承载命令的 shell**（命令行里含同样字符串）；按端口找 PID。
+- **`ci-deploy.sh` / `ci-agent-receive.sh` 装到 `/usr/local/bin` 后不随仓库更新**：这是有意为之
+  （sudoers 只放行两个固定绝对路径，合并进来的代码不能改 root 侧脚本）。改了它们必须重跑
+  `deploy/ci-setup-a.sh`，否则 A 上跑的还是旧逻辑。
+- **CI 的版本号只能是 `0.4.<run_number>` 或 tag**：`agentdist.CompareVersions` 只比前三段数字、
+  后缀按字典序，`0.4.0-dev.9` 会被判成比 `0.4.0-dev.12` 新 → agent 永远不升级。
 
 ## 测试要求
 
 - 改 `proxy`：跑 `scripts/smoke.sh`，并补 `internal/proxy/proxy_test.go` 的改写用例。
 - 改 `sites`/`admin`/`agentapi`/`agentdist`：必须有表驱动单测；校验、幂等、冲突码（400/401/404/409/503）都要覆盖。
 - 改长轮询：验证"变更被唤醒"和"超时返回"两个方向（`agentapi_test.go` 有范例）。
+- 改 `/agent` 部署页或下载：补 `internal/webui/agentdl_test.go`（产物为空 / 架构回落 / 404 /
+  在线与离线 agent 的渲染），并**不要**动 `authExempt` —— 要动就先改硬规则 #11。
 
 ## 提交
 

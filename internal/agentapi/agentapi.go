@@ -31,9 +31,10 @@ const HeaderToken = "X-Agent-Token"
 
 // Uplink 是下发给 agent 的上行目标（公网服务器 A）。
 type Uplink struct {
-	User string `json:"user"`
-	Host string `json:"host"`
-	Port int    `json:"port"`
+	User     string   `json:"user"`
+	Host     string   `json:"host"`
+	Port     int      `json:"port"`
+	HostKeys []string `json:"hostKeys,omitempty"` // agent 用来写 known_hosts，避免 TOFU
 }
 
 // Config 是接口参数。
