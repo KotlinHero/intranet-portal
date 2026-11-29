@@ -95,6 +95,10 @@ deploy/ci-setup-a.sh       A 侧一次性配置：deploy 用户 + 强制命令 +
 - **`ci-deploy.sh` / `ci-agent-receive.sh` 装到 `/usr/local/bin` 后不随仓库更新**：这是有意为之
   （sudoers 只放行两个固定绝对路径，合并进来的代码不能改 root 侧脚本）。改了它们必须重跑
   `deploy/ci-setup-a.sh`，否则 A 上跑的还是旧逻辑。
+- **反代的上游连接很贵，绝不能用默认 Transport**：站点机的连接在 SSH 之上，新建一次要
+  0.4–4.8 秒（SSH channel + agent 拨内网 target），复用热连接只要 50ms。Go 默认
+  `MaxIdleConnsPerHost=2`，浏览器并发 6 条时 4 条每次请求都重连 —— 表现为"换成门户反代
+  后明显变慢"。`upstreamTransport` 设了 64/120s，测试 `TestUpstreamTransportKeepsConnectionsWarm` 钉住。
 - **`authorized_keys` 的属主/权限会让 sshd 直接拒绝认证**：portal 在容器里以 root 写这个文件，
   而宿主机 sshd 是以 `tunnel` 身份读的 —— root:root 0600 会让它报
   `Could not open user 'tunnel' authorized keys: Permission denied`，agent 那边只看到
