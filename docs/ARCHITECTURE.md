@@ -534,3 +534,54 @@ keygen（有则保留）→ 复制自身到 %ProgramData%\intranet-agent → 写
 当前 `desired` 把**所有启用站点**下发给每台 agent，`site.agentId` 只是登记字段（表单已移除）。
 单站点机部署下这等价于"自动认领"。多站点机需要真正的归属过滤时再改契约：
 `desired` 带上 `agentId`，服务端按 `site.agentId` 过滤，空值交给唯一在线的那台。
+
+## 17. 持续交付：合并 PR 即上线（推模式）
+
+### 17.1 为什么是 CI 推，而不是 A 拉
+
+A 在国内，`git clone` / `ghcr pull` 到 GitHub 的通路就是 OPS-LOG 里记的那个坑。
+GitHub Actions 的 runner 在 GitHub 内网，**把源码打 tar 推给 A** 是最短、最稳的一条路：
+
+```
+PR ──▶ Actions: gofmt/vet/test + 前端产物一致性
+合并 main ──▶ Actions ──tar──▶ ssh deploy@A ──▶ /usr/local/bin/portal-deploy
+                                               └─ 换源码 → 构建镜像 → 重启 → 60s 健康检查
+                                                  └─ 失败 → 用 rollback tag 恢复旧镜像
+```
+
+A 侧只需要 22 端口可达（已经可达，密码登录已关、fail2ban 在跑），且**不需要**出网到 GitHub。
+
+### 17.2 安全边界：`authorized_keys` 里只有强制命令
+
+```
+command="sudo -n /usr/local/bin/portal-deploy",no-pty,no-port-forwarding,... ssh-ed25519 AAAA... portal-ci
+```
+
+- 泄露 secret 的攻击者最多能"部署一次 main 最新代码"，拿不到 shell、不能转发端口。
+- sudoers 只放行两个固定绝对路径，所以 **root 侧脚本不能随仓库变化** ——
+  `deploy/ci-deploy.sh` 是安装源，装到 `/usr/local/bin` 后由人工重跑 `ci-setup-a.sh` 才更新。
+- 必须承认的信任边界：合并进 main 的 `deploy/install.sh` 会以 root 在 A 上跑（要它构建/重启）。
+  **分支保护 + CI 必过 + PR 评审**是这条链上唯一的防线，不可省。
+- `DEPLOY_KNOWN_HOSTS` 固定 A 的 host key，不用 `StrictHostKeyChecking=no`。
+
+### 17.3 agent 的版本号：被比较逻辑反过来约束
+
+`internal/agentdist.CompareVersions` 只比前 3 段数字，后缀走字典序。因此 CI 用
+
+| 触发 | 版本 |
+|---|---|
+| 合并到 main | `0.4.<GITHUB_RUN_NUMBER>`（仓库级单调递增，永不回退） |
+| 打 tag `vX.Y.Z` | `X.Y.Z` |
+
+不能用的写法：`-dev.9`/`-rc1` 之类后缀（`dev.9 > dev.12`）、`+<build>`（会被丢弃）、
+四段式（第 4 段不参与比较）。**每次合并都会发版**，所以 Win7 那台会在夜间更新窗口自动升级；
+要停就设 `AGENT_UPDATE_MODE=hold`（已有）。
+
+### 17.4 回滚
+
+`portal-deploy` 在构建前把当前镜像打成 `intranet-portal:rollback`；`install.sh` 失败
+（构建失败或 60s 内健康检查不过）就把它切回去并 `up -d --no-build`，workflow 同时变红。
+源码上一版留在 `/opt/intranet-portal-src.prev`，方便人工对照。
+
+agent 侧没有"回滚"概念：上传的 exe 只有在门户 `/agent` 页面被点击、或 agent 自动更新时才生效，
+把坏文件从 `data/agent/` 删掉即可退回上一版本（agentdist 永远挑最高版本）。

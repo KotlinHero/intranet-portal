@@ -1,0 +1,86 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# 同一分支只保留最新一次：合并后连着来两个 PR 时，不要排着队部署中间版本。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: go vet + test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: gofmt
+        run: |
+          out=$(gofmt -l . || true)
+          if [[ -n "$out" ]]; then echo "::error::以下文件未 gofmt：$out"; exit 1; fi
+      - run: go vet ./...
+      - run: go test ./...
+
+  web:
+    name: 前端产物与源码一致
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      # 产物是提交进仓库的（go:embed 依赖它），改了 web/ 却没提交 make web 的产物就该红。
+      - name: internal/webui/static 必须与 web/ 同步
+        run: |
+          if ! git diff --quiet -- internal/webui/static; then
+            git --no-pager diff --stat -- internal/webui/static
+            echo "::error::改了 web/ 但没提交构建产物：请在本地跑 make web 后一并提交"
+            exit 1
+          fi
+
+  deploy:
+    name: 部署到 A
+    needs: [test, web]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: 配置 SSH（密钥 + 固定 known_hosts，防中间人）
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+      - name: 打包 main 源码
+        run: |
+          mkdir -p /tmp/payload
+          git archive --format=tar HEAD | tar -x -C /tmp/payload
+          echo "${GITHUB_SHA}" > /tmp/payload/.deploy-sha
+      # 不带命令的 ssh → A 上走 authorized_keys 里的强制命令（只允许部署，无 shell）。
+      # 构建在 A 上做（A 到 Docker Hub 的通路已经就绪），失败会自动回滚镜像。
+      - name: 推送到 A（构建 + 健康检查 + 失败回滚）
+        run: |
+          tar -C /tmp/payload -cf - . | ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=15 -o ServerAliveInterval=15 \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}"
+      - name: 提示
+        if: failure()
+        run: |
+          echo "::error::部署失败。A 上日志：/var/log/portal-deploy.log；已自动回滚到上一个镜像。"

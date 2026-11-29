@@ -69,14 +69,16 @@
 | 22 | `audit.log` 无轮转 | 低 | 变更极少，年增长可忽略 |
 | 23 | agent 未写 Windows 事件日志（只有文件） | 低 | 服务启停/致命错误进 Application 日志 |
 | 24 | agent 无单实例保护（两个进程会抢端口） | 低 | 加命名 Mutex；`setup` 重跑会先停服务，但用户手动双击 + 服务同时在跑仍有窗口 |
-| 25 | 镜像版本化 + GHCR（`ghcr.nju.edu.cn` 镜像源） | 中 | 现在只有"本地 build"路径，回滚靠 `git` |
-| 26 | GitHub Actions：`go vet/test` + `docker build` + agent 双架构构建 | 中 | 目前全靠本机 |
+| 25 | 镜像版本化 + GHCR（`ghcr.nju.edu.cn` 镜像源） | 中 | 现在是"CI 推源码、A 上本地 build"；回滚靠 `intranet-portal:rollback` tag。走 GHCR 还要解决 A 拉取速度 |
+| 26 | ~~GitHub Actions~~ | — | ✅ 2026-11-30：PR 跑 vet/test + 前端产物一致性；合 main 自动部署（`.github/workflows/ci.yml` + `deploy/ci-deploy.sh`）。agent 仓库同时构建双架构并推到 `data/agent/`。A 侧一次性 `deploy/ci-setup-a.sh` |
 | 27 | `deploy/install.sh`：把 P0 的第 1/2/7 步脚本化 | 中 | 脚本已就绪（同步 HEAD/.env/构建/健康检查/备份 cron），待 A 上实跑 |
 | 28 | 门户自身升级流程（`compose pull && up -d` + 回滚 tag） | 低 | 与 agent 更新解耦，手工触发 |
 | 33 | 首次安装的 `AGENT_TOKEN` 仍要人工粘贴一次 | 中 | 需要"一次性安装票据"（门户签发短时票据 → agent 兑换 token），否则 token 只能从 `.env` 抄 |
 | 34 | `site.agentId` 字段没有实际语义 | 中 | `desired` 不过滤、表单已移除；多站点机上线前必须实现归属过滤（见 ARCHITECTURE §16.4） |
 | 35 | `/agent` 页不显示"这台机器装过什么" | 低 | 现在显示的是服务端视角的登记表；浏览器侧无从判断，除非装个本地探测脚本 |
 | 36 | exe 未签名，Win7 上 Chrome/Defender 会给"未知发布者/不常下载"提示 | 低 | 自签名证书 + `signtool`；Win7 对 SHA-256 代码签名需要补丁 |
+| 37 | CI 部署密钥轮转 | 低 | `deploy` 用户的两把 key 没有过期机制；建议每季度换一次（重跑 `ci-setup-a.sh` 即可，旧 key 会被托管段替换） |
+| 38 | 自动部署没有"部署前人工确认" | 低 | 现在合并即上线；要审批就在 workflow 里给 deploy job 加 `environment:`（GitHub 环境可配 required reviewers） |
 
 ## P5 文档
 

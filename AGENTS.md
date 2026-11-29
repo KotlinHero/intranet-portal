@@ -22,6 +22,7 @@ make vet fmt
 bash scripts/smoke.sh   # 端到端自测：起假上游 + portal，16 项断言（含 agent 分发）
 docker compose up -d --build
 sudo ./deploy/install.sh --uplink-host <A> --base-domain <域名>   # A 上安装/升级（幂等，见 --help）
+sudo ./deploy/ci-setup-a.sh --portal-key <pub> --agent-key <pub>  # A 上一次性开启 CI 自动部署（幂等）
 ```
 
 本地跑（`Host` 决定路由，必须带对）：
@@ -46,6 +47,10 @@ internal/agentapi/   desired 长轮询 / status / register / 二进制分发
 internal/agentdist/  data/agent/ 目录里的版本扫描与 sha256
 internal/audit/      变更审计（JSONL）
 web/                 Vite + React + TS（产物写入 internal/webui/static）
+.github/workflows/   CI：PR 跑 vet/test + 前端产物一致性；合 main 自动部署到 A
+deploy/ci-deploy.sh        A 侧：收源码 tar → 构建 → 健康检查 → 失败回滚（装到 /usr/local/bin）
+deploy/ci-agent-receive.sh A 侧：收 agent exe → 校验文件名 → 落 data/agent（装到 /usr/local/bin）
+deploy/ci-setup-a.sh       A 侧一次性配置：deploy 用户 + 强制命令 + sudoers
 ```
 
 ## 脱敏约定
@@ -83,6 +88,11 @@ web/                 Vite + React + TS（产物写入 internal/webui/static）
 - **写 `authorized_keys` 需要容器对目标目录有写权限**，所以 compose 默认 `user: "0"`；只在本机回环上服务，风险可控。
 - **本机 `curl -d` 发中文**在 GBK 控制台会把名字写坏；测 UTF-8 用 `--data-binary @file`。
 - **`pkill -f portal` 会杀掉承载命令的 shell**（命令行里含同样字符串）；按端口找 PID。
+- **`ci-deploy.sh` / `ci-agent-receive.sh` 装到 `/usr/local/bin` 后不随仓库更新**：这是有意为之
+  （sudoers 只放行两个固定绝对路径，合并进来的代码不能改 root 侧脚本）。改了它们必须重跑
+  `deploy/ci-setup-a.sh`，否则 A 上跑的还是旧逻辑。
+- **CI 的版本号只能是 `0.4.<run_number>` 或 tag**：`agentdist.CompareVersions` 只比前三段数字、
+  后缀按字典序，`0.4.0-dev.9` 会被判成比 `0.4.0-dev.12` 新 → agent 永远不升级。
 
 ## 测试要求
 

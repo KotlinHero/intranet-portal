@@ -110,6 +110,55 @@ intranet-agent.exe setup --portal https://intranet.example.com --agent-token <T>
 
 新增站点时**不需要**填 agentId：站点会下发给每台在线的 agent，单站点机部署下等价于自动认领。
 
+## 自动构建与部署（GitHub Actions）
+
+合并 PR 到 `main` 后会自动上线，不需要登 A：
+
+```
+PR                → gofmt / go vet / go test + "web/ 与 internal/webui/static 是否同步"
+合并到 main        → 打包 HEAD ──ssh──▶ A：换源码 → 构建镜像 → 重启 → 60s 健康检查
+                    失败则自动切回上一个镜像（intranet-portal:rollback），workflow 变红
+```
+
+`intranet-agent` 仓库同一套机制：合并后构建 amd64+386 并把 exe 推进
+`A:/opt/intranet-portal/data/agent/`，门户 `/agent` 页面与自动更新立刻可见。
+
+### A 上一次性配置（约 2 分钟）
+
+```bash
+# 在任意一台可信机器上生成两把 CI 专用的 ed25519 密钥（不要复用你的登录密钥）
+ssh-keygen -t ed25519 -C portal-ci -f /tmp/portal-ci -N ''
+ssh-keygen -t ed25519 -C agent-ci  -f /tmp/agent-ci  -N ''
+
+# 传到 A 并执行（幂等，可重复跑）
+scp /tmp/portal-ci.pub /tmp/agent-ci.pub A:/tmp/
+ssh A 'sudo /opt/intranet-portal/deploy/ci-setup-a.sh --portal-key /tmp/portal-ci.pub --agent-key /tmp/agent-ci.pub'
+```
+
+它会建 `deploy` 用户（无密码）、把 `deploy/ci-deploy.sh` / `deploy/ci-agent-receive.sh` 装到
+`/usr/local/bin`、写 sudoers（只放行这两个绝对路径）、并把两把公钥绑成**强制命令**
+（`command="sudo -n …"`，没有命令执行能力）。
+
+### 两个仓库的 GitHub 设置
+
+| 类型 | 名称 | 值 |
+|---|---|---|
+| Secret | `DEPLOY_HOST` | A 的公网地址 |
+| Secret | `DEPLOY_USER` | `deploy` |
+| Secret | `DEPLOY_SSH_KEY` | `/tmp/portal-ci`（portal 仓库）、`/tmp/agent-ci`（agent 仓库）的**私钥全文** |
+| Secret | `DEPLOY_KNOWN_HOSTS` | `ssh-keyscan -t ed25519 <A>` 的输出 |
+| Variable | `PORTAL_URL`（仅 agent 仓库） | `https://<门户域名>`，编进 exe 当默认值 |
+| Variable | `DEPLOY_ENABLED`（可选） | 设为 `false` 可一键停自动部署，不用改代码 |
+
+### 注意
+
+- **auto-deploy 脚本以 root 运行在 A 上**：合并进 main 的 `deploy/install.sh` 会被以 root 执行
+  （要它构建镜像、重启容器）。因此 `main` 必须开分支保护、CI 必过、PR 要评审。
+- 装在 `/usr/local/bin` 的那两个脚本**不随仓库更新**（sudoers 只放行固定路径，是有意的）。
+  改了它们必须回 A 重跑 `sudo ./deploy/ci-setup-a.sh`。
+- 失败看 `/var/log/portal-deploy.log` 与 `/var/log/agent-receive.log`，或
+  `docker compose -f /opt/intranet-portal/docker-compose.yml logs --tail=100 portal`。
+
 ## 登录保护
 
 门户**不依赖 Cloudflare Access**：自带一个密码登录页（服务端渲染，无前端依赖）。
