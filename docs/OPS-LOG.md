@@ -131,3 +131,24 @@
 - 实测：未登录 302、错密码 401、正确密码 302 + Cookie、门户/`/api/sites` 200、logout 302；
   `opengym` 与裸域仍 200。
 - 未做：安全组 40010（见 TODO P1）；Cloudflare Access 不再需要。
+
+## 2026-11-29（自动交付上线：合并 PR 即部署）
+
+- **A 上没有 sudo**（Debian 12 最小安装），所以 CI 的强制命令直接写进 **root 的
+  `authorized_keys`**，不加 sudo 前缀：`command="/usr/local/bin/portal-deploy"` /
+  `command="/usr/local/bin/agent-receive"`，附 `no-pty,no-port-forwarding,...`。
+  手工加的 3 条密钥原样保留（托管段 `# BEGIN intranet-portal ci` … `# END`）。
+- 安装了 `/usr/local/bin/portal-deploy`、`/usr/local/bin/agent-receive`（root:root 0755，
+  **不随仓库更新**，改脚本要重跑 `deploy/ci-setup-a.sh`）。
+- GitHub Actions secrets：两仓库各 4 个（`DEPLOY_HOST`/`DEPLOY_USER(root)`/`DEPLOY_SSH_KEY`/
+  `DEPLOY_KNOWN_HOSTS`）；agent 仓库另有 variable `PORTAL_URL=https://<门户域名>`。
+  CI 私钥在本机 `~/.ssh/intranet-portal-ci`、`~/.ssh/intranet-agent-ci`（建议按 TODO #37 定期轮转）。
+- 新增 `/opt/intranet-portal-src`：CI 每次把 main 打成 tar 推过来（`.prev` 保留上一版）。
+- 合并 main 后实测：门户镜像 `084b92e → 8922178 → 3e471d0`，容器随之重建，`/healthz` 200；
+  agent 产物推到 `data/agent/`（`0.4.5`、`0.4.7`），`/agent` 页面立刻列出并可下载（sha256 与 CI 日志一致）。
+- **回滚演练**：用一棵故意 `RUN exit 1` 的源码树调 `portal-deploy` → 构建失败 → 自动
+  `docker tag rollback` + `up -d --no-build` → 容器未重启（StartedAt 不变）、公网 200、退出码 1。
+- **踩到并修掉**：`docker compose up -d` 不会因为镜像重建而复位容器（tag 恒为 `:latest`），
+  出现过"部署成功但跑旧镜像"；`ci-deploy.sh` 现在比对镜像 ID 并 `--force-recreate`。
+- 实测 GitHub runner → A 的上传带宽很差：12MB 花了 11m26s（≈18KB/s），开 `ssh -C` 后 8m45s。
+  仍是整条流水线最慢的一步，见 TODO（对象存储中转）。
