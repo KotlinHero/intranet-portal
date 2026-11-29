@@ -9,7 +9,8 @@
 
 ## 登录（门户与所有站点子域共用）
 
-除 `GET /healthz`、`/api/agent/*`（AGENT_TOKEN）和 `/api/admin/*`（X-Admin-Token）外，所有请求都需要会话 Cookie。
+除 `GET /healthz`、`/api/agent/*`（AGENT_TOKEN）外，所有请求都需要会话 Cookie。
+`/api/admin/*` 接受**登录会话或 `X-Admin-Token`**（脚本用后者，网页用前者）。
 `/agent`、`/agent/download`、`/api/agents` 也需要会话 —— 它们**不**在豁免之列。
 
 | 方法 | 路径 | 说明 |
@@ -21,7 +22,8 @@
 - Cookie：`intranet_portal_session`，`HttpOnly` / `Secure` / `SameSite=Lax`，`Domain=.<base-domain>`，默认 7 天。
 - 未登录：门户页面和站点子域 → 302 到登录页；门户 `/api/*` → 401 JSON。
 - 同一 IP 15 分钟内失败 5 次 → 封 15 分钟；改 `PORTAL_PASSWORD` 或 `SESSION_SECRET` 会让所有会话失效。
-- 管理接口仍然要求 `X-Admin-Token`（网页里的「管理令牌」）。
+- 管理接口：登录会话即可（网页里不再有「管理令牌」输入框）；`X-Admin-Token` 仍可供脚本使用。
+  会话方式的**写请求**会校验同源（`Sec-Fetch-Site` / `Origin`），跨源返回 **403**。
 
 ## 已实现（M0）
 
@@ -96,14 +98,21 @@
 }
 ```
 
-### 管理接口（M1，需要 `X-Admin-Token`）
+### 管理接口（M1，登录会话或 `X-Admin-Token`）
 
-未配置 `ADMIN_TOKEN` 时整组接口返回 **503**（宁可不可用，也不要在 Access 没配好时暴露可写入口）。
-令牌错误返回 **401**。
+凭据满足其一即可：
+
+1. **登录会话**（网页默认）：浏览器带 `intranet_portal_session` Cookie 即可，无需令牌；
+   写请求（POST/PATCH/DELETE）额外校验同源 —— `Sec-Fetch-Site` 必须是 `same-origin`/`none`
+   或缺失，且 `Origin` 的 Host 必须是门户域名，否则 **403**。
+2. **`X-Admin-Token`**（脚本）：与会话等价，且不受同源校验约束（没有 Cookie 就没有 CSRF 面）。
+
+`ADMIN_TOKEN` 为空**且**密码登录没启用时，整组接口返回 **503**（fail-closed）；
+凭据不对返回 **401**；agentId 冲突返回 **409**。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/api/admin/session` | 校验令牌；返回 `revision` 与当前操作者（CF Access 邮箱头） |
+| `GET` | `/api/admin/session` | 校验凭据；返回 `revision` 与当前操作者。网页用它判断"我能不能改站点" |
 | `GET` | `/api/admin/sites` | **完整**记录（含 `target`/`localPort`），供编辑表单预填 |
 | `POST` | `/api/admin/sites` | 新增站点 |
 | `PATCH` | `/api/admin/sites/{slug}` | 改 name/target/entryPath/agentId/enabled（**slug 不可改**） |

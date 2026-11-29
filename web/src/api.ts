@@ -1,4 +1,4 @@
-// 门户 API 的最小封装。认证只有一条：管理接口的 X-Admin-Token（存在 localStorage）。
+// 门户 API 的最小封装。认证靠门户登录会话（同源 Cookie），不再需要管理令牌。
 
 export type ProbeStatus = {
   up: boolean;
@@ -53,25 +53,6 @@ export type SiteInput = {
   enabled?: boolean;
 };
 
-const TOKEN_KEY = 'intranet-portal.admin-token';
-
-export function getToken(): string {
-  try {
-    return localStorage.getItem(TOKEN_KEY) ?? '';
-  } catch {
-    return '';
-  }
-}
-
-export function setToken(token: string): void {
-  try {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    /* 隐私模式下忽略 */
-  }
-}
-
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -83,8 +64,6 @@ export class ApiError extends Error {
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set('Accept', 'application/json');
-  const token = getToken();
-  if (token) headers.set('X-Admin-Token', token);
   if (init.body) headers.set('Content-Type', 'application/json');
 
   const res = await fetch(path, { ...init, headers });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, ApiError, getToken, setToken, type AgentStatus, type Site, type SiteInput } from './api';
+import { api, ApiError, type AgentStatus, type Site, type SiteInput } from './api';
 import SiteCard from './components/SiteCard';
 import SiteForm, { type EditTarget } from './components/SiteForm';
 
@@ -23,8 +23,8 @@ export default function App() {
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
 
-  const [tokenInput, setTokenInput] = useState(getToken());
-  const [adminUnlocked, setAdminUnlocked] = useState(false);
+  // 管理能力来自门户登录会话：登录了就管理员，不需要再手输令牌。
+  const [admin, setAdmin] = useState(false);
   const [adminNote, setAdminNote] = useState('');
   const [records, setRecords] = useState<Record<string, AdminRecord>>({});
   const [formOpen, setFormOpen] = useState(false);
@@ -45,9 +45,7 @@ export default function App() {
 
   const loadAdminRecords = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/sites', {
-        headers: { Accept: 'application/json', 'X-Admin-Token': getToken() },
-      });
+      const res = await fetch('/api/admin/sites', { headers: { Accept: 'application/json' } });
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         throw new ApiError(res.status, body.error ?? `HTTP ${res.status}`);
@@ -68,50 +66,25 @@ export default function App() {
     return () => clearInterval(t);
   }, [load]);
 
-  // 已保存过令牌时，进页面自动解锁一次
+  // 进页面就问一次"我有没有管理权限"：靠的是门户会话 Cookie，不用令牌。
   useEffect(() => {
-    if (!getToken()) return;
     api
       .session()
       .then(() => {
-        setAdminUnlocked(true);
+        setAdmin(true);
         setAdminNote('');
         loadAdminRecords();
       })
       .catch((e: unknown) => {
+        setAdmin(false);
+        setRecords({});
         if (e instanceof ApiError && e.status === 503) {
-          setAdminNote('服务端未配置 ADMIN_TOKEN，管理功能已禁用');
+          setAdminNote('管理功能未启用：服务端既没有配置 ADMIN_TOKEN，也没有开启密码登录');
+        } else {
+          setAdminNote('未登录门户，管理功能不可用');
         }
       });
   }, [loadAdminRecords]);
-
-  async function unlock() {
-    setAdminNote('');
-    setToken(tokenInput);
-    try {
-      await api.session();
-      setAdminUnlocked(true);
-      setTokenInput(getToken());
-      loadAdminRecords();
-    } catch (e) {
-      setAdminUnlocked(false);
-      setToken('');
-      if (e instanceof ApiError) {
-        setAdminNote(e.status === 503 ? '服务端未配置 ADMIN_TOKEN，管理功能已禁用' : '令牌无效');
-      } else {
-        setAdminNote('校验失败');
-      }
-    }
-  }
-
-  function lock() {
-    setToken('');
-    setTokenInput('');
-    setAdminUnlocked(false);
-    setRecords({});
-    setFormOpen(false);
-    setEditing(null);
-  }
 
   function startEdit(site: Site) {
     const rec = records[site.slug];
@@ -175,11 +148,9 @@ export default function App() {
           <a className="ghost-link" href="/agent">
             部署 agent
           </a>
-          {adminUnlocked ? (
-            <button className="ghost" onClick={lock}>
-              退出管理
-            </button>
-          ) : null}
+          <a className="ghost-link" href="/logout">
+            退出登录
+          </a>
         </div>
       </header>
 
@@ -191,7 +162,7 @@ export default function App() {
           placeholder="搜索站点…"
           aria-label="搜索站点"
         />
-        {adminUnlocked ? (
+        {admin ? (
           <button
             onClick={() => {
               setEditing(null);
@@ -231,7 +202,7 @@ export default function App() {
           <SiteCard
             key={site.slug}
             site={site}
-            admin={adminUnlocked}
+            admin={admin}
             onEdit={startEdit}
             onToggle={toggle}
             onDelete={remove}
@@ -241,21 +212,9 @@ export default function App() {
 
       {visible.length === 0 ? <p className="muted empty">还没有登记任何内网网站。</p> : null}
 
-      {!adminUnlocked ? (
+      {!admin && adminNote ? (
         <section className="admin-unlock">
-          <span className="muted">管理</span>
-          <input
-            type="password"
-            value={tokenInput}
-            onChange={(e) => setTokenInput(e.target.value)}
-            placeholder="管理令牌"
-            aria-label="管理令牌"
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') unlock();
-            }}
-          />
-          <button onClick={unlock}>解锁</button>
-          {adminNote ? <span className="note">{adminNote}</span> : null}
+          <span className="note">{adminNote}</span>
         </section>
       ) : null}
 

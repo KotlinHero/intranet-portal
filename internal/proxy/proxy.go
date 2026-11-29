@@ -129,7 +129,8 @@ func (h *Handler) isSiteHost(host string) bool {
 // authExempt 返回不需要会话就能访问的路径。
 //   - /healthz：容器自检
 //   - /api/agent/*：有自己的 AGENT_TOKEN（fail-closed）
-//   - /api/admin/*：有自己的 X-Admin-Token（fail-closed），保留给脚本直接调用
+//   - /api/admin/*：自己有凭据（登录会话或 X-Admin-Token，fail-closed）。
+//     保留豁免是为了让 curl 带令牌直接调用时不被 302 到登录页。
 func (h *Handler) authExempt(r *http.Request, host string) bool {
 	if host != h.cfg.PortalHost {
 		return false

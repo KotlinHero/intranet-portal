@@ -41,7 +41,7 @@ internal/sites/      清单（校验/原子写/mtime 热加载）+ target 白名
 internal/proxy/      按 Host 分发、Host 透传、Location 改写、连接中页面
 internal/probe/      TCP 探活（3s 缓存）
 internal/webui/      门户自身 mux + 内嵌前端（static/ 由 Vite 生成）+ /agent 部署页与下载
-internal/admin/      站点 CRUD + X-Admin-Token
+internal/admin/      站点 CRUD（登录会话或 X-Admin-Token）
 internal/agents/     agent 登记表（心跳只放内存）
 internal/agentapi/   desired 长轮询 / status / register / 二进制分发
 internal/agentdist/  data/agent/ 目录里的版本扫描与 sha256
@@ -66,13 +66,17 @@ deploy/ci-setup-a.sh       A 侧一次性配置：deploy 用户 + 强制命令 +
 3. **回程 `Location` 只改写两类**：`http→https`、`上游地址→对外域名`。别做通用重写，会破坏应用自身跳转。
 4. **不设 `WriteTimeout`**，`FlushInterval: -1`：导出大文件/长轮询/SSE 不能被切断。
 5. **portal 不做 TLS，只绑回环**。`LISTEN` 改成 `0.0.0.0` 等于把管理接口裸奔（启动会打印警告）。
-6. **令牌失败即关闭（fail-closed）**：`ADMIN_TOKEN`/`AGENT_TOKEN` 为空时对应接口返回 503，不要"默认放行"。
+6. **令牌/凭据失败即关闭（fail-closed）**：`AGENT_TOKEN` 为空时 agent 接口返回 503；
+   管理接口在「`ADMIN_TOKEN` 为空且密码登录没启用」时返回 503（两者都没有才禁用，
+   有其一即可用），不要"默认放行"。
+   **会话方式必须做同源校验**（`internal/admin.sameOrigin`）：Cookie 域是 `.<base-domain>`，
+   任何一个站点子域被攻陷都能发起同站写请求，跨源写一律 403。
 7. **`target` 只能是内网地址**（RFC1918/CGNAT/ULA）。拒绝回环、`169.254.*`、公网 —— 否则这个接口就是内网探测器。
 8. **写清单必须 bump `revision`** 并触发 `notifier.Bump()`，agent 的长轮询靠它。写文件用原子替换（temp + rename）。
 9. **长轮询语义**：不带 `wait` = 立即返回（首次同步要快）；带 `wait` 才挂起，上限 `LongPollMax`。
 10. **`authorized_keys` 只改托管段**（`# BEGIN intranet-portal managed` … `# END`），手工密钥必须保留。
 11. **门户和所有站点子域都受会话保护**（`PORTAL_PASSWORD`）：只有 `/healthz`、`/api/agent/*`
-    和 `/api/admin/*` 豁免。后两者分别用 `AGENT_TOKEN` / `X-Admin-Token` 把关（fail-closed），
+    和 `/api/admin/*` 豁免。后两者分别用 `AGENT_TOKEN` / （登录会话或 `X-Admin-Token`）把关（fail-closed），
     不要给其他路径开豁免。`/agent`（部署页 + exe 下载）**故意不豁免** —— 下载物里
     展示着 `AGENT_TOKEN`，匿名可达等于把令牌发出去。`internal/proxy/auth_test.go`
     的 `TestAgentDownloadRequiresLogin` 锁着这条。
