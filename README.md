@@ -50,6 +50,7 @@ curl -si -H 'Host: demo.example.com' http://127.0.0.1:9000/demo/
 | `BASE_DOMAIN` | `example.com` | 站点域名后缀 |
 | `PORTAL_HOST` | `intranet.example.com` | 门户自身域名（含导航页/API/healthz） |
 | `PUBLIC_SCHEME` | `https` | 对外协议，用于改写 `Location` |
+| `PUBLIC_PORT` | 空 | 对外端口；留空=协议默认。**一般不用设**：请求 Host 自带端口时以请求为准（直连 8443 场景），经 Cloudflare 时 Host 无端口 → 也不带端口。只有反代把端口吃掉了才需要它兜底 |
 | `LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
 | `ADMIN_TOKEN` | 空 | 管理接口令牌；**为空则管理接口禁用（503）** |
 | `AGENT_TOKEN` | 空 | agent 接口令牌；**为空则 agent 接口禁用（503）** |

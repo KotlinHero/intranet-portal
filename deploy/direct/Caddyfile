@@ -1,0 +1,29 @@
+# 直连入口：只做 TLS 终止 + 反代到门户（门户内部再按 Host 分发到各站点）。
+#
+# 端口：先用 8443（备案接入前 443 会被拦；接入完成后把 :8443 改成 :443 即可）。
+{
+	admin off
+	# 证书由 certs/ 提供（自签名或 issue-cert.sh 签发的泛域名证书）
+	auto_https off
+}
+
+:8443 {
+	tls /certs/tls.crt /certs/tls.key
+
+	encode zstd gzip
+
+	reverse_proxy 127.0.0.1:9000 {
+		# 门户的 clientIP() 优先读这个头；不加的话所有请求都会被当成 127.0.0.1，
+		# 登录限速和审计日志都会失真。
+		header_up CF-Connecting-IP {remote_host}
+		header_up X-Forwarded-Proto https
+		# SSE / 大文件导出不能被缓冲
+		flush_interval -1
+	}
+
+	# 自签名阶段不要开 HSTS（否则换回 CF 时会很难受）
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+}

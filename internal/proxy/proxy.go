@@ -154,9 +154,9 @@ func (h *Handler) requireLogin(w http.ResponseWriter, r *http.Request, host stri
 	}
 	next := r.URL.RequestURI()
 	if host != h.cfg.PortalHost {
-		next = h.cfg.PublicScheme + "://" + host + r.URL.RequestURI()
+		next = h.cfg.PublicURL(r.Host, host) + r.URL.RequestURI()
 	}
-	target := h.cfg.PublicScheme + "://" + h.cfg.PortalHost + "/login?next=" + url.QueryEscape(next)
+	target := h.cfg.PublicURL(r.Host, h.cfg.PortalHost) + "/login?next=" + url.QueryEscape(next)
 	http.Redirect(w, r, target, http.StatusFound)
 }
 
@@ -173,7 +173,7 @@ func (h *Handler) serveSite(w http.ResponseWriter, r *http.Request, host, slug s
 
 	// 根路径直接跳到入口页，省掉一次 302 打到内网应用上（老应用对 "/" 常常 404）。
 	if r.URL.Path == "/" && site.EntryPath != "" {
-		http.Redirect(w, r, h.cfg.PublicScheme+"://"+host+site.EntryPath, http.StatusFound)
+		http.Redirect(w, r, h.cfg.PublicURL(r.Host, host)+site.EntryPath, http.StatusFound)
 		return
 	}
 
@@ -215,6 +215,7 @@ func (h *Handler) build(site sites.Site) *httputil.ReverseProxy {
 	upstream := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(site.LocalPort))}
 	publicHost := site.Slug + "." + h.cfg.BaseDomain
 	scheme := h.cfg.PublicScheme
+
 	log := h.log.With("site", site.Slug, "port", site.LocalPort)
 
 	return &httputil.ReverseProxy{
@@ -231,7 +232,9 @@ func (h *Handler) build(site sites.Site) *httputil.ReverseProxy {
 			}
 		},
 		ModifyResponse: func(res *http.Response) error {
-			rewriteLocation(res.Header, upstream.Host, publicHost, scheme)
+			// 端口跟着本次请求走（直连 8443 时 Host 带端口，经 CF 时不带）。
+			publicAuthority := h.cfg.PublicAuthority(res.Request.Host, publicHost)
+			rewriteLocation(res.Header, upstream.Host, publicHost, publicAuthority, scheme)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -252,7 +255,7 @@ func (h *Handler) build(site sites.Site) *httputil.ReverseProxy {
 // 典型情况：Tomcat 收到 Host: demo.example.com 后返回
 // Location: http://demo.example.com/demo/index.html —— 只需要升级 scheme。
 // 另一种：上游用了自己看到的地址（127.0.0.1:20011），要把主机名整体换掉。
-func rewriteLocation(hdr http.Header, upstreamHost, publicHost, scheme string) {
+func rewriteLocation(hdr http.Header, upstreamHost, publicHost, publicAuthority, scheme string) {
 	locs := hdr.Values("Location")
 	if len(locs) == 0 {
 		return
@@ -265,10 +268,11 @@ func rewriteLocation(hdr http.Header, upstreamHost, publicHost, scheme string) {
 			continue
 		}
 		if u.Host == upstreamHost || equalHost(u.Host, "127.0.0.1") || equalHost(u.Host, "localhost") {
-			u.Host = publicHost
+			u.Host = publicAuthority
 		}
 		if equalHost(u.Host, publicHost) {
 			u.Scheme = scheme
+			u.Host = publicAuthority // 补上非默认端口
 		}
 		out = append(out, u.String())
 	}

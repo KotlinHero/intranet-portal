@@ -29,9 +29,33 @@ func TestRewriteLocation(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h := http.Header{}
 			h.Set("Location", c.in)
-			rewriteLocation(h, upstream, public, "https")
+			rewriteLocation(h, upstream, public, public, "https")
 			if got := h.Get("Location"); got != c.want {
 				t.Fatalf("rewriteLocation(%q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+// 直连非 443 端口时，Location 改写必须带上端口，否则浏览器会跑回 443。
+func TestRewriteLocationWithPublicPort(t *testing.T) {
+	const (
+		upstream   = "127.0.0.1:20011"
+		publicHost = "demo.example.com"
+		authority  = "demo.example.com:8443"
+	)
+	cases := []struct{ name, in, want string }{
+		{"上游地址→对外域名+端口", "http://127.0.0.1:20011/demo/index.html", "https://demo.example.com:8443/demo/index.html"},
+		{"应用自己写的域名补端口", "http://demo.example.com/x", "https://demo.example.com:8443/x"},
+		{"已经是带端口的地址", "https://demo.example.com:8443/x", "https://demo.example.com:8443/x"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := http.Header{}
+			h.Set("Location", c.in)
+			rewriteLocation(h, upstream, publicHost, authority, "https")
+			if got := h.Get("Location"); got != c.want {
+				t.Fatalf("rewriteLocation(%q) = %q，期望 %q", c.in, got, c.want)
 			}
 		})
 	}

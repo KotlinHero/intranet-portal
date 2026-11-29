@@ -28,7 +28,7 @@ type downloadOptions struct {
 }
 
 func registerAgentDownload(mux *http.ServeMux, cfg *config.Config, o downloadOptions) {
-	portalURL := cfg.PublicScheme + "://" + cfg.PortalHost
+	portalURL := cfg.PublicURL(cfg.PortalHost, cfg.PortalHost)
 
 	mux.HandleFunc("GET /agent", func(w http.ResponseWriter, r *http.Request) {
 		renderAgentPage(w, cfg, portalURL, o)

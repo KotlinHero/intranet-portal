@@ -25,6 +25,9 @@ services:
       BASE_DOMAIN: ${BASE_DOMAIN:-example.com}
       PORTAL_HOST: ${PORTAL_HOST:-intranet.example.com}
       PUBLIC_SCHEME: ${PUBLIC_SCHEME:-https}
+      # 对外端口；留空=协议默认。一般不用设：请求 Host 自带端口时以请求为准
+      # （直连入口跑在 8443 时 Caddy 会把 :8443 原样带过来）。
+      PUBLIC_PORT: ${PUBLIC_PORT:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       # 管理接口（网页增删站点）
       ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN in .env}

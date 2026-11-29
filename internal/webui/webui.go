@@ -92,7 +92,7 @@ func Handler(cfg *config.Config, store *sites.Store, checker *probe.Checker, opt
 		list := store.List()
 		out := make([]item, 0, len(list))
 		for _, s := range list {
-			base := cfg.PublicScheme + "://" + s.Slug + "." + cfg.BaseDomain
+			base := cfg.PublicURL(r.Host, s.Slug+"."+cfg.BaseDomain)
 			entry := base
 			if s.EntryPath != "" {
 				entry = base + s.EntryPath
