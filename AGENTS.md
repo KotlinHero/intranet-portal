@@ -91,6 +91,9 @@ deploy/ci-setup-a.sh       A 侧一次性配置：deploy 用户 + 强制命令 +
 - **`ci-deploy.sh` / `ci-agent-receive.sh` 装到 `/usr/local/bin` 后不随仓库更新**：这是有意为之
   （sudoers 只放行两个固定绝对路径，合并进来的代码不能改 root 侧脚本）。改了它们必须重跑
   `deploy/ci-setup-a.sh`，否则 A 上跑的还是旧逻辑。
+- **`docker compose up -d` 不保证换上新镜像**：镜像 tag 一直是 `:latest`，配置没变时
+  Compose 判定"无需变更"，容器继续跑旧镜像（实测：构建成功、`StartedAt` 没变）。
+  `deploy/ci-deploy.sh` 因此在部署后比对镜像 ID，不一致就 `--force-recreate` 并重新等健康检查。
 - **CI 的版本号只能是 `0.4.<run_number>` 或 tag**：`agentdist.CompareVersions` 只比前三段数字、
   后缀按字典序，`0.4.0-dev.9` 会被判成比 `0.4.0-dev.12` 新 → agent 永远不升级。
 

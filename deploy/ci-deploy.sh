@@ -100,5 +100,40 @@ if [[ $rc -ne 0 ]]; then
   die "已回滚到上一个版本；详细日志：$LOG 与 docker compose logs"
 fi
 
+# --- 5. 确保容器真的跑上了新镜像 -------------------------------------------
+# install.sh 只做 `docker compose up -d`：镜像 tag 永远是 :latest，Compose 会认为
+# "配置没变"从而不复位容器（实测过：构建成功但 StartedAt 没变，跑的还是旧镜像）。
+# 所以这里显式对比镜像 ID，必要时强制重建并重新等健康检查。
+CONTAINER="${CONTAINER:-intranet-portal}"
+wait_healthy() {
+  local i
+  for i in $(seq 1 30); do
+    if ( cd "$DEPLOY_DIR" && docker compose exec -T portal /portal -healthcheck ) >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+running_image=$(docker inspect -f '{{.Image}}' "$CONTAINER" 2>/dev/null || true)
+built_image=$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null || true)
+if [[ -n "$running_image" && -n "$built_image" && "$running_image" != "$built_image" ]]; then
+  say "容器仍跑在旧镜像上，强制重建（--force-recreate）"
+  set +e
+  ( cd "$DEPLOY_DIR" && docker compose up -d --force-recreate )
+  rc2=$?
+  set -e
+  if [[ $rc2 -ne 0 ]] || ! wait_healthy; then
+    ( cd "$DEPLOY_DIR" && docker compose logs --tail=60 portal ) || true
+    printf '\033[31m强制重建后健康检查未通过\033[0m，开始回滚\n' >&2
+    rollback || true
+    die "已回滚到上一个版本；详细日志：$LOG"
+  fi
+  say "已切换到新镜像 ${built_image:7:12}"
+else
+  note "容器已在新镜像上 ${built_image:7:12}"
+fi
+
 say "$(date -Is) 部署成功: $SHA"
 note "回滚点仍保留为 $ROLLBACK_TAG（可用 docker tag 手动切回）"
