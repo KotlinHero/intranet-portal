@@ -64,7 +64,7 @@
 | 18 | 导航页显示 agent 上下线（现在只有探活 up/down） | 中 | `/api/sites` 未包含心跳；`agents.Registry.AllStatus()` 已有，接上即可 |
 | 19 | 「活动」页（`/api/admin/audit` 已有接口，前端没做） | 中 | 1–2 人场景可先用 curl 看 |
 | 20 | `minSupported` 只下发不强制 | 低 | 需要 agent 侧判断并进入 `Failed` |
-| 21 | 站点级 `headers` 预留字段未实现；`Location` 改写的"域名替换"分支未覆盖非常规跳转 | 低 | 等真实站点出问题再补 |
+| 21 | 站点级 `headers` 已生效，但 `reserved`（逐站点改写规则）仍未使用；`Location` 的域名替换分支未覆盖非常规跳转 | 低 | 等真实站点出问题再补 |
 | 22 | `audit.log` 无轮转 | 低 | 变更极少，年增长可忽略 |
 | 23 | agent 未写 Windows 事件日志（只有文件） | 低 | 服务启停/致命错误进 Application 日志 |
 | 24 | agent 无单实例保护（两个进程会抢端口） | 低 | 加命名 Mutex |

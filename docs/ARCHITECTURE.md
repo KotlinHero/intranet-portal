@@ -1,6 +1,7 @@
 # 系统设计（双项目）：intranet-portal + 站点客户端
 
-> 状态：**已开工**。M0（门户反代 + 导航页）已完成并在真实站点上验证；客户端骨架已建（`intranet-agent`，Go 1.20）。
+> 状态：**开发完成（M0–M3），待上线**。门户与客户端（`intranet-agent`，Go 1.20）均已实现，
+> 并在真实站点与本机假上游上验证过；剩余工作是部署与安全收口，见 `TODO.md` 的 P0/P1。
 > 本文只定"边界、契约、阶段"，实现细节见各仓库 `docs/`。
 > 相关文档：`SCENARIO-REVIEW.md`（为什么这么走）、`PORTAL-DESIGN.md`（单站可行性实测）、`OPS-LOG.md`（A 上已做的变更）。
 
@@ -116,7 +117,7 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
 | `GET` | `/api/agent/desired` | 返回该 agent 应有的站点集合 + `revision` |
 | `POST` | `/api/agent/status` | agent 上报：版本、ssh 进程状态、每条隧道的 lastError |
 | `GET` | `/api/sites` | 导航页用（前端 fetch） |
-| `POST` | `/api/healthz` | 容器健康检查（二进制自带子命令，distroless 无 curl） |
+| `GET` | `/healthz` | 容器健康检查（二进制自带子命令，distroless 无 curl；需带 `Host: <portalHost>`） |
 
 ```jsonc
 // GET /api/agent/desired
