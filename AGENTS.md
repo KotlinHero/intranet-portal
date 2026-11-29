@@ -22,7 +22,7 @@ make vet fmt
 bash scripts/smoke.sh   # 端到端自测：起假上游 + portal，16 项断言（含 agent 分发）
 docker compose up -d --build
 sudo ./deploy/install.sh --uplink-host <A> --base-domain <域名>   # A 上安装/升级（幂等，见 --help）
-sudo ./deploy/ci-setup-a.sh --portal-key <pub> --agent-key <pub>  # A 上一次性开启 CI 自动部署（幂等）
+sudo ./deploy/ci-setup-a.sh --portal-key <pub> --agent-key <pub>  # A 上一次性开启 CI 自动部署（幂等；默认写 root 的强制命令密钥）
 ```
 
 本地跑（`Host` 决定路由，必须带对）：

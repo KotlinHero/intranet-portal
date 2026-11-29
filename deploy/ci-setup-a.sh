@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
 # 在 A 上一次性开启"GitHub Actions 自动部署/自动上传 agent"。幂等，可重复执行。
 #
-#   sudo ./deploy/ci-setup-a.sh --portal-key /tmp/portal-ci.pub --agent-key /tmp/agent-ci.pub
+#   ./deploy/ci-setup-a.sh --portal-key /tmp/portal-ci.pub --agent-key /tmp/agent-ci.pub
 #
-# 它做的事：
-#   1. 建一个没有密码、只能用密钥登录的 deploy 用户；
-#   2. 把 ci-deploy.sh / ci-agent-receive.sh 装到 /usr/local/bin（root 所有，
+# 两种模式：
+#   默认（--user root）：把两条公钥写进 **root 的 authorized_keys**，各自绑成强制命令。
+#        A 上没有 sudo 时用这个 —— 少一个可提权的用户，边界反而更小。
+#   --user <普通用户>：建用户 + 写 /etc/sudoers.d/，强制命令写成 "sudo -n /usr/local/bin/…"。
+#
+# 共同点：
+#   1. 把 ci-deploy.sh / ci-agent-receive.sh 装到 /usr/local/bin（root 所有，
 #      **不**随仓库更新 —— 改这两个脚本后需要重跑本脚本，这是一条安全边界）；
-#   3. 写 /etc/sudoers.d/intranet-portal-ci，只放行上面两个绝对路径；
-#   4. 写 deploy 的 authorized_keys，两条密钥各自绑成强制命令（没有命令就没有 shell）。
+#   2. authorized_keys 里只维护一段托管区块，手工密钥原样保留；
+#   3. 入口是强制命令（command="…"），CI 拿不到 shell。
 #
 # 跑完之后去 GitHub 仓库设置里填 secrets（脚本末尾会打印清单）：
 #   DEPLOY_HOST / DEPLOY_USER / DEPLOY_SSH_KEY / DEPLOY_KNOWN_HOSTS
 set -euo pipefail
 
-USER_NAME="${USER_NAME:-deploy}"
+USER_NAME="${USER_NAME:-root}"
 INSTALL_BIN="${INSTALL_BIN:-/usr/local/bin}"
 SUDOERS_FILE="${SUDOERS_FILE:-/etc/sudoers.d/intranet-portal-ci}"
 PORTAL_KEY=""
@@ -32,7 +36,7 @@ usage() {
 
   --portal-key <文件>   portal 仓库 CI 的公钥（ssh-ed25519 ... 一行）
   --agent-key <文件>    intranet-agent 仓库 CI 的公钥；不给则沿用已存在的配置
-  --user <名字>         CI 登录用户（默认 deploy）
+  --user <名字>         CI 登录用户；默认 root（写 root 的 authorized_keys，不需要 sudo）
   --no-agent            只装门户部署，不装 agent 上传接收器
   -h, --help            显示本帮助
 EOF
@@ -51,18 +55,29 @@ done
 
 [[ "$(id -u)" -eq 0 ]] || die "需要 root"
 [[ "$(uname -s)" == "Linux" ]] || die "只能在 A（Linux）上运行"
-command -v sshd >/dev/null 2>&1 || die "找不到 sshd，这台机器看起来不是 SSH 服务器"
-command -v visudo >/dev/null 2>&1 || die "找不到 visudo（需要 sudo 包）"
+
+AS_ROOT=0
+[[ "$USER_NAME" == "root" ]] && AS_ROOT=1
+SUDO_PREFIX=""
+if [[ $AS_ROOT -eq 0 ]]; then
+  command -v sudo >/dev/null 2>&1 || die "以普通用户运行需要 sudo（或改用 --user root）"
+  command -v visudo >/dev/null 2>&1 || die "找不到 visudo（需要 sudo 包）"
+  SUDO_PREFIX="sudo -n "
+fi
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # --- 1. 用户 ---------------------------------------------------------------
-if id "$USER_NAME" >/dev/null 2>&1; then
-  say "用户 $USER_NAME 已存在"
+if [[ $AS_ROOT -eq 1 ]]; then
+  say "模式：强制命令直接写在 root 的 authorized_keys（不需要 sudo）"
 else
-  say "创建用户 $USER_NAME"
-  useradd --create-home --shell /bin/bash "$USER_NAME"
-  passwd -l "$USER_NAME" >/dev/null 2>&1 || true
+  if id "$USER_NAME" >/dev/null 2>&1; then
+    say "用户 $USER_NAME 已存在"
+  else
+    say "创建用户 $USER_NAME"
+    useradd --create-home --shell /bin/bash "$USER_NAME"
+    passwd -l "$USER_NAME" >/dev/null 2>&1 || true
+  fi
 fi
 HOME_DIR=$(getent passwd "$USER_NAME" | cut -d: -f6)
 [[ -n "$HOME_DIR" ]] || die "无法确定 $USER_NAME 的 home"
@@ -76,19 +91,21 @@ if [[ $WITH_AGENT -eq 1 ]]; then
   install -m 0755 -o root -g root "$HERE/ci-agent-receive.sh" "$INSTALL_BIN/agent-receive"
 fi
 
-# --- 3. sudoers（只放行这两个绝对路径）-------------------------------------
-say "写 $SUDOERS_FILE"
-entries="$INSTALL_BIN/portal-deploy"
-[[ $WITH_AGENT -eq 1 ]] && entries="$entries, $INSTALL_BIN/agent-receive"
-tmp_sudoers=$(mktemp)
-cat >"$tmp_sudoers" <<EOF
+# --- 3. sudoers（仅普通用户模式；root 模式不需要）---------------------------
+if [[ $AS_ROOT -eq 0 ]]; then
+  say "写 $SUDOERS_FILE"
+  entries="$INSTALL_BIN/portal-deploy"
+  [[ $WITH_AGENT -eq 1 ]] && entries="$entries, $INSTALL_BIN/agent-receive"
+  tmp_sudoers=$(mktemp)
+  cat >"$tmp_sudoers" <<EOF
 # 由 intranet-portal/deploy/ci-setup-a.sh 生成；删除本文件即取消 CI 部署能力
 Defaults:$USER_NAME !requiretty
 $USER_NAME ALL=(root) NOPASSWD: $entries
 EOF
-visudo -cf "$tmp_sudoers" >/dev/null || { rm -f "$tmp_sudoers"; die "sudoers 语法校验失败"; }
-install -m 0440 -o root -g root "$tmp_sudoers" "$SUDOERS_FILE"
-rm -f "$tmp_sudoers"
+  visudo -cf "$tmp_sudoers" >/dev/null || { rm -f "$tmp_sudoers"; die "sudoers 语法校验失败"; }
+  install -m 0440 -o root -g root "$tmp_sudoers" "$SUDOERS_FILE"
+  rm -f "$tmp_sudoers"
+fi
 
 # --- 4. authorized_keys（一条密钥一个强制命令）-----------------------------
 PORTAL_LINE=""
@@ -122,12 +139,12 @@ END_MARK="# END intranet-portal ci"
   fi
   echo "$BEGIN_MARK"
   if [[ -n "$PORTAL_LINE" ]]; then
-    printf 'command="sudo -n %s/portal-deploy",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding %s portal-ci\n' \
-      "$INSTALL_BIN" "$PORTAL_LINE"
+    printf 'command="%s%s/portal-deploy",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding %s portal-ci\n' \
+      "$SUDO_PREFIX" "$INSTALL_BIN" "$PORTAL_LINE"
   fi
   if [[ -n "$AGENT_LINE" ]]; then
-    printf 'command="sudo -n %s/agent-receive",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding %s agent-ci\n' \
-      "$INSTALL_BIN" "$AGENT_LINE"
+    printf 'command="%s%s/agent-receive",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding %s agent-ci\n' \
+      "$SUDO_PREFIX" "$INSTALL_BIN" "$AGENT_LINE"
   fi
   echo "$END_MARK"
 } >"$AUTH_KEYS.tmp"
@@ -140,7 +157,7 @@ if [[ $WITH_AGENT -eq 1 ]]; then
   install -d -m 0700 "$DEPLOY_DIR/data" "$DEPLOY_DIR/data/agent"
 fi
 
-COUNT=$(grep -c '^command="sudo -n ' "$AUTH_KEYS" 2>/dev/null || echo 0)
+COUNT=$(grep -c '^command="' "$AUTH_KEYS" 2>/dev/null || echo 0)
 say "完成：$USER_NAME 现有 $COUNT 条 CI 强制命令密钥"
 echo
 cat <<EOF

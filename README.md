@@ -135,16 +135,18 @@ scp /tmp/portal-ci.pub /tmp/agent-ci.pub A:/tmp/
 ssh A 'sudo /opt/intranet-portal/deploy/ci-setup-a.sh --portal-key /tmp/portal-ci.pub --agent-key /tmp/agent-ci.pub'
 ```
 
-它会建 `deploy` 用户（无密码）、把 `deploy/ci-deploy.sh` / `deploy/ci-agent-receive.sh` 装到
-`/usr/local/bin`、写 sudoers（只放行这两个绝对路径）、并把两把公钥绑成**强制命令**
-（`command="sudo -n …"`，没有命令执行能力）。
+它把 `deploy/ci-deploy.sh` / `deploy/ci-agent-receive.sh` 装到 `/usr/local/bin`，并把两把公钥
+绑成**强制命令**（`command="…"`，没有命令执行能力）。两种模式：
+
+- **默认 `--user root`**：写进 root 的 `authorized_keys`，不依赖 sudo（A 上没装 sudo 时用这个）；
+- `--user deploy`：建一个无密码用户 + `/etc/sudoers.d/intranet-portal-ci`（只放行那两个绝对路径）。
 
 ### 两个仓库的 GitHub 设置
 
 | 类型 | 名称 | 值 |
 |---|---|---|
 | Secret | `DEPLOY_HOST` | A 的公网地址 |
-| Secret | `DEPLOY_USER` | `deploy` |
+| Secret | `DEPLOY_USER` | `root`（或 `--user` 指定的用户名） |
 | Secret | `DEPLOY_SSH_KEY` | `/tmp/portal-ci`（portal 仓库）、`/tmp/agent-ci`（agent 仓库）的**私钥全文** |
 | Secret | `DEPLOY_KNOWN_HOSTS` | `ssh-keyscan -t ed25519 <A>` 的输出 |
 | Variable | `PORTAL_URL`（仅 agent 仓库） | `https://<门户域名>`，编进 exe 当默认值 |
