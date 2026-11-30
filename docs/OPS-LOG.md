@@ -152,3 +152,53 @@
   出现过"部署成功但跑旧镜像"；`ci-deploy.sh` 现在比对镜像 ID 并 `--force-recreate`。
 - 实测 GitHub runner → A 的上传带宽很差：12MB 花了 11m26s（≈18KB/s），开 `ssh -C` 后 8m45s。
   仍是整条流水线最慢的一步，见 TODO（对象存储中转）。
+
+## 2026-11-30（备案审核期间：临时恢复旧客户端通道）
+
+背景：京东云备案接入审核中，域名入站仍被云厂商按 SNI/Host 拦截（`https://<A-IP>:8443`
+带 SNI 直接 RST，`Host: <域名>` 返回 403 拦截页，只有 `Host: <A-IP>:<port>` 是 200）。
+过渡期需要让归档的 `simple-ssh-tunnel-manager` 临时接管数据面，**B 机与旧客户端不做任何改动**。
+
+改之前的关键事实：`/var/log/auth.log` 里旧客户端一直用 **`xuzheng` + 密码**从 `198.51.100.x`
+登录（12 次 `Accepted password`，最后一次 2026-11-28 17:20，正是收口前几小时）；
+同一 IP 也是 `tunnel` 公钥的来源，即 B 机出口。
+
+改动（只动 A，全部可回滚）：
+
+1. `/etc/ssh/sshd_config` 末尾追加（备份 `sshd_config.bak-*`）：
+   - `Match User xuzheng` → `GatewayPorts yes`、`AllowTcpForwarding yes`、
+     `AllowAgentForwarding no`、`X11Forwarding no`、`PermitTunnel no`
+     旧客户端是 `ssh -NR <port>:<target>`（**不带绑定地址**），`GatewayPorts no` 时只绑回环，
+     `公网IP:端口` 必然访问不通。
+   - `Match User xuzheng Address 198.51.100.x/32` → `PasswordAuthentication yes`
+     密码面**只对 B 机出口 IP 开放**，其它来源仍然只允许公钥；`tunnel`/`root` 两项都保持 no。
+   - **`Match` 必须写在 `sshd_config` 末尾**：该文件第一行是 `Include sshd_config.d/*.conf`，
+     把 `Match` 放进 drop-in 会让其后的全局指令变成非法配置（`sshd -t` 直接报错）。
+   - 已验证 sshd 9.2 支持 `PasswordAuthentication`/`GatewayPorts` 在 `Match` 内生效
+     （`sshd -T -C user=…,addr=…` 逐项确认）。
+2. `/etc/fail2ban/jail.local` 的 `[DEFAULT]` 加 `ignoreip`（B 机出口 + 管理出口）：
+   旧客户端失败会 5s 重试，不白名单就会被自己的 jail 打进 1h 黑名单（表现是“突然连不上”）。
+   `fail2ban-client reload` 后 `fail2ban-client get sshd ignoreip` 已包含这两个地址。
+3. **安全组没动**：实测 22 / 8443 / **40010–40012** 本就放行（`Connection refused` 而非 timeout），
+   20000（agent 端口）与 39999 被挡。`deploy/inventory.yml` 里 `security_group_open_ports: [22]`
+   与实测不符，已按实测修正。
+
+验证：`sshd -T -C user=xuzheng,addr=<B机出口>` → `passwordauthentication yes` + `gatewayports yes`；
+`addr=任意其它 IP` → 密码 `no`、`gatewayports yes`；`user=tunnel` / `user=root` → 两项都 `no`。
+旧客户端拉起后 A 上 `ss -ltn` 出现 `0.0.0.0:40010`（说明绑定地址已不再是回环），
+`http://<A-IP>:40010/lsehr/index.html` = **200**、`/lsehr/` = 302
+`Location: http://<A-IP>:40010/lsehr/index.html`（Host 是 IP 形式，不会被拦；Tomcat 生成的绝对地址正好可用，
+不需要改写）；带域名 Host 仍是 403 拦截页。
+
+回滚（备案接入通过后**立刻**做）：
+
+```bash
+sed -i '/^# --- 临时回退：旧版 SSH-Tunnel-Manager/,/^# --- 临时回退结束 ---/d' /etc/ssh/sshd_config
+sshd -t && systemctl reload ssh && sshd -T | grep -E '^(passwordauthentication|gatewayports)'  # 期望都不包含 yes
+# ignoreip 可保留（只放行两个固定 IP，无副作用）
+# 安全组收掉 40010–40012；停旧客户端，启回 intranet-agent（20000 那条）
+```
+
+遗留风险：这段时间 `xuzheng`（在 `sudo` 组）重新有了密码面，虽然只对 B 机出口 IP 开放、
+且有 fail2ban 白名单兜底，仍高于收口后的状态；`40010–40012` 对全网可达且无认证（旧架构遗留），
+建议趁这次把安全组来源收窄到 B 机出口 IP。

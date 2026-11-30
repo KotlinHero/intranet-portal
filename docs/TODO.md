@@ -107,6 +107,7 @@ A 上已部署 `/opt/intranet-direct`（Caddy + 临时自签名证书 + 泛域�
 
 | # | 事项 | 验证 |
 |---|---|---|
+| 48 | **备案审核期间临时回退**：`xuzheng` 密码（仅限 B 机出口 IP）+ `GatewayPorts yes` + 旧客户端绑定 `0.0.0.0:40010`（旧客户端与 B 机未做任何改动） | ✅ 2026-11-30 生效：`http://<A-IP>:40010/lsehr/index.html` 200；见 `OPS-LOG.md`。**备案通过后必须按那里的回滚步骤收掉** |
 | 39 | 查备案接入状态，把上面的 SNI 重置证据提给京东云（问：未接入期间是否所有端口都拦 SNI，还是只拦 80/443） | 8443 带 SNI 握手 10/10 成功 |
 | 40 | 安全组放行 443、关闭 8443（顺带 P1 #8 的 40010 一起收掉） | 公网只剩 443（+受限 22） |
 | 41 | Caddy 端口 8443 → 443：`sed -i 's/^:8443 {/:443 {/' /opt/intranet-direct/Caddyfile && docker compose up -d --force-recreate gateway` | `curl -sS https://intranet.kotlinhero.tech/healthz` = 200 |
