@@ -202,3 +202,34 @@ sshd -t && systemctl reload ssh && sshd -T | grep -E '^(passwordauthentication|g
 遗留风险：这段时间 `xuzheng`（在 `sudo` 组）重新有了密码面，虽然只对 B 机出口 IP 开放、
 且有 fail2ban 白名单兜底，仍高于收口后的状态；`40010–40012` 对全网可达且无认证（旧架构遗留），
 建议趁这次把安全组来源收窄到 B 机出口 IP。
+
+## 2026-12-08（备案接入完成：443 直连 + DNS 迁回 DNSPod）
+
+京东云备案接入通过：国内家宽对 `<A-IP>:8443` 带 SNI 的 TLS 握手 6/6 成功（0.10s），
+此前按 SNI 重置的现象消失；80/443 也随备案放行。
+
+改动：
+
+1. 新增 `/opt/edge`（独立 compose，Caddy host 网络）作为统一入口：
+   - 80 只做 301；443 按 Host 分发：裸域/`www` → `127.0.0.1:8081`（主页），
+     另一个站点 → `127.0.0.1:8080`，`intranet` 与 `*.example.com` → `127.0.0.1:9000`（门户）。
+   - 证书：Let's Encrypt 泛域名 `*.example.com` + 裸域，DNSPod DNS-01；
+     `/etc/cron.d/edge-cert` 每日 04:17 跑 `/opt/edge/renew-cert.sh`（到期前 30 天才真正续）。
+   - HTTP/3 关闭（`protocols h1 h2`），避免只放 TCP 时浏览器先试 QUIC 再回退。
+2. DNS 从 Cloudflare 迁回 DNSPod（注册商处把 NS 改为 `sow/grasshopper.dnspod.net`）：
+   DNSPod 里 `@`、`www`、`*` 三条 A 记录 → `<A-IP>`，TTL 600；注册局 RDAP 确认委派已生效。
+3. 安全组：删除 `8443`、`40010-40012` 规则；停掉 `/opt/intranet-direct` 的 8443 网关。
+4. 收掉备案期临时回退：删 `sshd_config` 的 `Match User xuzheng` 段（密码 + `GatewayPorts yes`）；
+   `sshd -T` 为 `passwordauthentication no` / `gatewayports no`，agent 的 `127.0.0.1:20000` 正常。
+5. 观察期结束后停 `cloudflared`（`docker compose -f /opt/opengym/docker-compose.yml stop cloudflared`）；
+   配置和容器保留，`start` + NS 改回 Cloudflare 即可回滚。
+
+验证：
+
+- 4 个公共 DNS（8.8.8.8 / 223.5.5.5 / 119.29.29.29 / 114.114.114.114）均返回 `<A-IP>`；
+- 直连：裸域 200、另一个站点 200、门户登录 200、站点子域 302、`www` 301，证书校验通过，
+  TTFB 0.10–0.33s（Cloudflare 时期 1.4–3.8s）；
+- `ss -ltn` 仅 80/443（+ 回环服务），公网扫描只剩 22/80/443。
+
+回滚：腾讯云把 NS 改回 `beau.ns.cloudflare.com` / `irena.ns.cloudflare.com`，
+`docker compose -f /opt/opengym/docker-compose.yml start cloudflared`；直连入口可保留或 `down`。

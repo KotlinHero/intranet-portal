@@ -4,6 +4,9 @@
 > 并在真实站点与本机假上游上验证过；剩余工作是部署与安全收口，见 `TODO.md` 的 P0/P1。
 > **2026-11-29 修订**：认证已由 Cloudflare Access 改为门户内置密码登录（见 `ADR-0003.md`）；
 > 下文提到 Access 的段落是当时的方案/备选，agent 的 CF Service Token 仍可选但非必需。
+> **2026-12-08 修订**：备案接入完成，入口已从 Cloudflare Tunnel 改为 A 上 Caddy 443 直连
+> （`/opt/edge`，LE 证书 + DNSPod DNS-01）；cloudflared 已停，容器/配置保留可回滚。
+> 下文提到 Cloudflare/cloudflared 的段落是历史方案，实际以本节和 `OPS-LOG.md` 为准。
 > 本文只定"边界、契约、阶段"，实现细节见各仓库 `docs/`。
 > 相关文档：`SCENARIO-REVIEW.md`（为什么这么走）、`PORTAL-DESIGN.md`（单站可行性实测）、`OPS-LOG.md`（A 上已做的变更）。
 
@@ -22,7 +25,7 @@
 |---|---|---|
 | 跑在哪 | A（云端，Docker） | B（内网 Win7 台式机，Windows 服务） |
 | 技术栈 | **Go**（反代/注册/探活/API）+ **React(Vite)+TS**（导航页） | 待定（见 §8）：Go 1.20 静态 exe / C# .NET 4.8 / 现有 Python |
-| 对外形态 | `intranet.example.com`（Cloudflare 后面，门户自带登录） | 无入站；只向外发 SSH 和 HTTPS |
+| 对外形态 | `intranet.example.com`（443 直连，Caddy 终止 TLS，门户自带登录） | 无入站；只向外发 SSH 和 HTTPS |
 | 职责 | 站点清单（source of truth）、按 Host 反代、导航页、探活、审计 | 维持 `ssh -R` 进程、按期望状态增删、上报状态 |
 | 不做什么 | 不跑隧道、不碰内网、不管理 SSH 密钥 | 不做 UI（长在门户上）、不做反代、不存站点清单 |
 
@@ -32,18 +35,15 @@
                        使用者（2 人）
                             │ https://intranet.example.com
                             ▼
-        ┌──────────────────────── Cloudflare（TLS）────────────────────────────┐
-        │  intranet.example.com      → tunnel                                │
-        │  demo.example.com         → tunnel                                │
-        │  （其余 *.example.com 兜底 → tunnel）                              │
-        └────────────────────────────────┬───────────────────────────────────────┘
-                                         │ Cloudflare Tunnel（cloudflared，A 上，host 网络）
+        ┌──────────────── Caddy edge（A 上，443 TLS）────────────────────────┐
+        │  intranet.example.com / *.example.com → 127.0.0.1:9000 (portal)     │
+        │  example.com / www                    → 127.0.0.1:8081 (主页)       │
+        │  （80 只做 301；证书 LE，DNSPod DNS-01 续期）                        │
+        └────────────────────────────────┬────────────────────────────────────┘
+                                         │ https（Caddy 终止 TLS）
                                          ▼
         ┌──────────────── A（Debian, 2GB）────────────────┐
-        │  cloudflared ingress:                           │
-        │    intranet.*        → 127.0.0.1:9000 (portal)  │
-        │    *.example.com → 127.0.0.1:9000 (portal)  │
-        │  portal（Docker, host 网络）                    │
+        │  portal（Docker, host 网络, 127.0.0.1:9000）    │
         │    · Host 路由 → 127.0.0.1:<port>               │
         │    · 只代理清单里存在的 slug                     │
         │  sshd：127.0.0.1:<port> ← ssh -R（每站点一条）   │
@@ -299,8 +299,8 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
 
 ```
 ① 服务端上线（一次性）
-   通配 DNS  *.example.com CNAME → <tunnel>.cfargotunnel.com   （proxied）
-   cloudflared ingress:  intranet.* 和 *.example.com → 127.0.0.1:9000
+   通配 DNS  *.example.com A → <A-IP>（DNSPod，TTL 600）
+   Caddy edge :443: intranet.* / *.example.com → 127.0.0.1:9000；80 只做 301
    portal 容器（host 网络，绑 127.0.0.1:9000）
    认证:    intranet.* → 门户密码登录（会话 Domain=.<base-domain>）；/api/agent/* → AGENT_TOKEN
    sshd: GatewayPorts no（隧道口只绑回环）
@@ -362,7 +362,7 @@ portal（清单） ──GET /api/agent/desired──▶ agent ──diff──�
 
 | # | 决策 |
 |---|---|
-| D1 | 拓扑：CF(TLS) → cloudflared → portal(host 网络,127.0.0.1:9000) → 127.0.0.1:<port> → ssh -R → B → C |
+| D1 | 拓扑：Caddy edge(443 TLS) → portal(host 网络,127.0.0.1:9000) → 127.0.0.1:<port> → ssh -R → B → C（Cloudflare 隧道已退役，保留回滚） |
 | D2 | 门户 `intranet-portal`（Go + React/Vite/TS，Docker）；客户端 `intranet-agent`（Go 1.20 单 exe） |
 | D3 | 域名：门户 `intranet.example.com`；站点**平级** `<slug>.example.com` |
 | D4 | portal 是清单唯一真相；agent 拉期望状态（长轮询）+ 上报状态，无注册/注销事务 API |
