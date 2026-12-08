@@ -262,3 +262,25 @@ sshd -t && systemctl reload ssh && sshd -T | grep -E '^(passwordauthentication|g
 **验证**（A 上）：`ext-all.js` 冷访 200 189 B（gzip）/热访 32 ms；css 热访 0.4–0.5 ms；
 `If-None-Match` 回 304（0.4 ms）；三站点首页 200；`docker logs` 无 5xx、无反代失败；
 容器内存 29 MB。公网经 Caddy 热访同一文件 0.6 s（199 644 B）。
+
+### 补记：CI 部署被 sshd 丢连接（同一次上线时踩到）
+
+PR #10 合并后 CI 的「推送到 A」失败（`exit 255`），A 上日志只有
+`kex_exchange_identification: read: Connection reset by peer`。查 `journalctl -u ssh`：
+
+- 24h 内 `MaxStartups throttling` **246 次**；失败时间点正是
+  `drop connection ... past MaxStartups`（默认 `10:30:100`），
+  同时刻管理口的一条 root 连接也被丢掉 → 不是密钥/安全组问题，是 22 端口被爆破把预认证槽位占满。
+- `fail2ban` 已有 280 条封禁记录、当前 3 个在封，但突发仍会占满槽位。
+
+处理（2026-12-08 20:49）：
+
+1. 新增 `/etc/ssh/sshd_config.d/20-limits.conf`：
+   `MaxStartups 100:30:300`、`LoginGraceTime 30`（纯密钥认证，30s 足够）；
+   `sshd -t` 通过后 `systemctl reload ssh`，`sshd -T` 已确认生效。
+2. `fail2ban` 的 `bantime` 1h → 1d（`findtime=10m` / `maxretry=5` 不变），`fail2ban-client reload` 已生效。
+3. `gh run rerun --failed` 重跑：构建 + 健康检查通过，容器切到新镜像 `67516087a7df`，
+   `deploy successful: 541afe8`。
+
+遗留：22 仍对全网开放（`TODO #12`），根治要收窄安全组来源或换高位端口；
+在那之前 `MaxStartups` 只是让正常连接不再被爆破流挤掉。
