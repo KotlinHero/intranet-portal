@@ -42,6 +42,7 @@ type Config struct {
 	AuthSessionSecret  string        // SESSION_SECRET；空则由密码派生会话密钥
 	AuthSessionTTL     time.Duration // AUTH_SESSION_TTL，默认 168h
 	AuthCookieDomain   string        // AUTH_COOKIE_DOMAIN；空则用 ".<BaseDomain>"
+	StaticCacheTTL     time.Duration // STATIC_CACHE_TTL；站点静态资源缓存时长，0=关闭（默认 30m）
 	PortMin            int           // 站点端口分配区间下界
 	PortMax            int           // 站点端口分配区间上界
 	Healthcheck        bool          // -healthcheck：自检后退出（给 distroless 的 HEALTHCHECK 用）
@@ -72,6 +73,7 @@ func Load(args []string, version string) (*Config, error) {
 		AuthSessionSecret:  env("SESSION_SECRET", ""),
 		AuthSessionTTL:     7 * 24 * time.Hour,
 		AuthCookieDomain:   env("AUTH_COOKIE_DOMAIN", ""),
+		StaticCacheTTL:     30 * time.Minute,
 		PortMin:            envInt("PORT_MIN", sitesMinPort),
 		PortMax:            envInt("PORT_MAX", sitesMaxPort),
 		Version:            version,
@@ -125,6 +127,13 @@ func Load(args []string, version string) (*Config, error) {
 			return nil, fmt.Errorf("AUTH_SESSION_TTL 不合法: %q", v)
 		}
 		c.AuthSessionTTL = d
+	}
+	if v := env("STATIC_CACHE_TTL", ""); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 {
+			return nil, fmt.Errorf("STATIC_CACHE_TTL 不合法: %q（示例：30m、10m、0）", v)
+		}
+		c.StaticCacheTTL = d
 	}
 	c.AuthCookieDomain = strings.TrimSpace(c.AuthCookieDomain)
 	if c.AgentDistDir == "" {

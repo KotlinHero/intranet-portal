@@ -38,6 +38,9 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:-}
       AUTH_SESSION_TTL: ${AUTH_SESSION_TTL:-168h}
       AUTH_COOKIE_DOMAIN: ${AUTH_COOKIE_DOMAIN:-}
+      # 站点静态资源缓存时长（0=关闭）。隧道只有几十 KB/s，缓存能把二次访问的
+      # 几百 KB 直接挡在门户里；代价是上游换版本后最多滞后这么久。
+      STATIC_CACHE_TTL: ${STATIC_CACHE_TTL:-30m}
       UPLINK_USER: ${UPLINK_USER:-tunnel}
       UPLINK_HOST: ${UPLINK_HOST:?set UPLINK_HOST in .env}
       UPLINK_PORT: ${UPLINK_PORT:-22}

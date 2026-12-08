@@ -80,6 +80,9 @@
 | 36 | exe 未签名，Win7 上 Chrome/Defender 会给"未知发布者/不常下载"提示 | 低 | 自签名证书 + `signtool`；Win7 对 SHA-256 代码签名需要补丁 |
 | 37 | CI 部署密钥轮转 | 低 | `deploy` 用户的两把 key 没有过期机制；建议每季度换一次（重跑 `ci-setup-a.sh` 即可，旧 key 会被托管段替换） |
 | 38 | 自动部署没有"部署前人工确认" | 低 | 现在合并即上线；要审批就在 workflow 里给 deploy job 加 `environment:`（GitHub 环境可配 required reviewers） |
+| 49 | 站点静态缓存没有主动失效接口 | 中 | 现在只能等 TTL（默认 30m）或重启容器；上游升级后可在门户加"清缓存"按钮，或让 admin 接口 bump 一个 cache epoch |
+| 50 | 首访仍受 B 机出口带宽限制 | 中 | 实测 35–76 KB/s、并行更差；门户侧已把 ext-all.js 从 717 KB 压到 200 KB。要再快只能让 agent 侧开通道压缩（`ssh -C` / x/crypto compress）或换 B 的线路 |
+| 51 | 隧道热连接没有预热 | 低 | 空闲 120s 后首访每条新连接要 0.3–1.8s；可每 45s 对每个启用站点发 1–2 个 HEAD 保活（会多几条上行请求，需评估对老系统的噪音） |
 
 ## P5 文档
 

@@ -99,6 +99,13 @@ deploy/ci-setup-a.sh       A 侧一次性配置：deploy 用户 + 强制命令 +
   0.4–4.8 秒（SSH channel + agent 拨内网 target），复用热连接只要 50ms。Go 默认
   `MaxIdleConnsPerHost=2`，浏览器并发 6 条时 4 条每次请求都重连 —— 表现为"换成门户反代
   后明显变慢"。`upstreamTransport` 设了 64/120s，测试 `TestUpstreamTransportKeepsConnectionsWarm` 钉住。
+- **真正的瓶颈是隧道带宽，不是 RTT**：B 的出口实测 35–76 KB/s（并行 3 条反而只有 30 KB/s，
+  重传/乱序很高）。而医院老系统把 `ext-all.js` 按 `application/octet-stream` 发出去，
+  Tomcat 的压缩白名单里没有它 —— 717 KB 原样过隧道要 20 秒。所以门户侧加了两层
+  （`internal/proxy/compress.go`、`cache.go`）：上游没压的按扩展名兜底 gzip；静态资源
+  进程内缓存 + 把上游的 `no-store` 改写成 `private,max-age`（`STATIC_CACHE_TTL`，默认 30m，0=关）。
+  HTML 和 `Range` 请求不缓存。Caddy 的 `encode` 只压 `Caddy→浏览器` 那一段，对隧道没用。
+  改这两块必须跑 `go test ./internal/proxy/`（压缩/缓存/304 都有用例）。
 - **`authorized_keys` 的属主/权限会让 sshd 直接拒绝认证**：portal 在容器里以 root 写这个文件，
   而宿主机 sshd 是以 `tunnel` 身份读的 —— root:root 0600 会让它报
   `Could not open user 'tunnel' authorized keys: Permission denied`，agent 那边只看到

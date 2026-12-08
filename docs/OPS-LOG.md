@@ -233,3 +233,32 @@ sshd -t && systemctl reload ssh && sshd -T | grep -E '^(passwordauthentication|g
 
 回滚：腾讯云把 NS 改回 `beau.ns.cloudflare.com` / `irena.ns.cloudflare.com`，
 `docker compose -f /opt/opengym/docker-compose.yml start cloudflared`；直连入口可保留或 `down`。
+
+## 2026-12-08（三站点访问提速：门户侧 gzip + 静态缓存）
+
+**症状**：三个站点都上线后，点开站点要十几秒。
+
+**实测**（A 上直接 curl 隧道口 `127.0.0.1:2000x`，绕开门户）：
+
+- 新建一条隧道连接 0.33–1.79 s；复用热连接 30–60 ms；
+- 隧道吞吐 35–76 KB/s，三条并行合计只剩 30 KB/s（带宽/丢包受限）；
+- A ↔ B 的 TCP：`minrtt` 27–48 ms、`rtt` 120–150 ms、重传 0.5–13%、`rcv_ooopack` 上千（严重乱序）；
+- 元凶：`ext-all.js` 717 499 B 以 `Content-Type: application/octet-stream` 发出，Tomcat 的压缩
+  白名单不含它 → 原样过隧道约 20 s；且上游统一 `Cache-Control: no-store`，浏览器每次刷新重下。
+
+**改动**（门户代码，`internal/proxy/`）：
+
+1. `compress.go`：上游没压的、按扩展名/MIME 判定可压的响应由门户 gzip（跳过已压缩、SSE、<1KB、
+   `Range`）。`DisableCompression` 仍为 true，不替上游解压。
+2. `cache.go`：GET 200、静态后缀/图片/字体、无 `Set-Cookie`、≤8 MB 的响应进程内缓存
+   （`STATIC_CACHE_TTL`，默认 30m，0=关闭），并改写浏览器缓存头 + `ETag`/304。
+   HTML、`Range`、非 GET 不缓存。
+
+**部署**：本地 tar → `scp` 到 `/tmp` → 解到 `/opt/intranet-portal-src` →
+`deploy/install.sh --src … --dir /opt/intranet-portal`（构建 + 重启 + 健康检查通过）。
+部署前把旧镜像打了 `intranet-portal:pre-perf` 标签，回滚：
+`docker tag intranet-portal:pre-perf ghcr.io/kotlinhero/intranet-portal:latest && docker compose up -d --force-recreate`。
+
+**验证**（A 上）：`ext-all.js` 冷访 200 189 B（gzip）/热访 32 ms；css 热访 0.4–0.5 ms；
+`If-None-Match` 回 304（0.4 ms）；三站点首页 200；`docker logs` 无 5xx、无反代失败；
+容器内存 29 MB。公网经 Caddy 热访同一文件 0.6 s（199 644 B）。

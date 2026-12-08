@@ -6,6 +6,7 @@
 > 下文提到 Access 的段落是当时的方案/备选，agent 的 CF Service Token 仍可选但非必需。
 > **2026-12-08 修订**：备案接入完成，入口已从 Cloudflare Tunnel 改为 A 上 Caddy 443 直连
 > （`/opt/edge`，LE 证书 + DNSPod DNS-01）；cloudflared 已停，容器/配置保留可回滚。
+> **2026-12-08 修订**：三站点访问提速 —— 门户侧 gzip 兜底 + 静态资源缓存（见 §18）。
 > 下文提到 Cloudflare/cloudflared 的段落是历史方案，实际以本节和 `OPS-LOG.md` 为准。
 > 本文只定"边界、契约、阶段"，实现细节见各仓库 `docs/`。
 > 相关文档：`SCENARIO-REVIEW.md`（为什么这么走）、`PORTAL-DESIGN.md`（单站可行性实测）、`OPS-LOG.md`（A 上已做的变更）。
@@ -585,3 +586,40 @@ command="sudo -n /usr/local/bin/portal-deploy",no-pty,no-port-forwarding,... ssh
 
 agent 侧没有"回滚"概念：上传的 exe 只有在门户 `/agent` 页面被点击、或 agent 自动更新时才生效，
 把坏文件从 `data/agent/` 删掉即可退回上一版本（agentdist 永远挑最高版本）。
+
+## 18. 站点访问提速：gzip 兜底 + 静态缓存（2026-12-08）
+
+**症状**：三个站点加完，"点开很慢"，一个登录页要十几秒。
+
+**实测（在 A 上直接量隧道口，绕开门户层）**：
+
+| 指标 | 值 |
+|---|---|
+| 新建一条隧道连接（sshd → B → 内网 target） | 0.33–1.79 s |
+| 复用热连接 | 30–60 ms |
+| 隧道吞吐 | 35–76 KB/s；并行 3 条合计只有 30 KB/s（带宽/丢包受限，不是 RTT） |
+| A ↔ B 的 TCP | minrtt 27–48 ms、rtt 120–150 ms、重传 0.5–13%、乱序上千包 |
+| `ext-all.js` | 717 499 B，`Content-Type: application/octet-stream` → Tomcat 不压，原样过隧道约 20 s |
+
+结论：**B 的出口线路改不了，能改的只有"要过隧道的字节数"**。Caddy 的 `encode` 只压缩
+`Caddy → 浏览器` 这一段，对最贵的 `B → A` 那一段没有任何帮助。
+
+两处改动（`internal/proxy/compress.go`、`internal/proxy/cache.go`）：
+
+1. **门户侧 gzip 兜底**：上游已经压过的（css、`.jsc`）原样透传不动；按扩展名判定可压的响应
+   （`.js`/`.jsc`/`.css`/`.json`/`.svg`/`.map` …）如果上游没压，由门户 gzip 后发给浏览器。
+   `upstreamTransport.DisableCompression` 仍为 `true`——门户不替上游解压。
+2. **静态资源缓存**：GET 200、静态后缀/图片/字体、无 `Set-Cookie`、≤8 MB 的响应进门户内存缓存
+   （默认 30 分钟，`STATIC_CACHE_TTL` 可调，`0` 关闭），同时把上游的 `no-store` 改写成
+   `private, max-age=<TTL>` 并给 `ETag`：第二个用户/第二次访问不再过隧道；浏览器在 TTL 内
+   直接用本地副本，来复验时门户直接回 304。
+
+**边界**：
+
+- HTML 不缓存（内网老系统的入口页是动态生成的，缓存会把登录态/按钮状态冻住）；
+- `Range` 请求既不进缓存、也不命中缓存（否则会破坏断点续传/大文件导出）；
+- 缓存随清单变更清空（`Handler.Invalidate`）；
+- 上游换版本最多滞后一个 TTL（默认 30 分钟）。真要立刻生效就重启容器或调小 TTL。
+
+**没做的**：B 侧（Windows）的 TCP 拥塞控制、SSH 的 `-C` 压缩都依赖 agent，A 上改不了。
+要再快只能换 B 的出口线路，或让 agent 侧开通道压缩。
