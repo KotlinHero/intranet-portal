@@ -35,13 +35,23 @@ type Handler struct {
 	portal  http.Handler     // 门户自身（UI + API + /healthz）
 	session *auth.Controller // 密码登录；nil 或未启用则不拦
 
-	mu    sync.Mutex
-	cache map[string]*httputil.ReverseProxy // key: slug|localPort
+	mu      sync.Mutex
+	proxies map[string]*httputil.ReverseProxy // key: slug|localPort
+
+	// static 是站点静态资源的进程内缓存（见 cache.go）。TTL 为 0 时是 nil，完全不启用。
+	static *staticCache
 }
 
 // New 构造 Handler。
 func New(cfg *config.Config, store *sites.Store, log *slog.Logger, portal http.Handler) *Handler {
-	return &Handler{cfg: cfg, store: store, log: log, portal: portal, cache: map[string]*httputil.ReverseProxy{}}
+	return &Handler{
+		cfg:     cfg,
+		store:   store,
+		log:     log,
+		portal:  portal,
+		proxies: map[string]*httputil.ReverseProxy{},
+		static:  newStaticCache(cfg.StaticCacheTTL, 0, 0),
+	}
 }
 
 // SetPortal 设置门户自身的 handler（先构造 handler 再注入 UI，避免循环依赖）。
@@ -67,8 +77,9 @@ func (h *Handler) sessionOf() *auth.Controller {
 // Invalidate 清空代理缓存（清单变更后调用）。
 func (h *Handler) Invalidate() {
 	h.mu.Lock()
-	h.cache = map[string]*httputil.ReverseProxy{}
+	h.proxies = map[string]*httputil.ReverseProxy{}
 	h.mu.Unlock()
+	h.static.clear()
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -177,7 +188,26 @@ func (h *Handler) serveSite(w http.ResponseWriter, r *http.Request, host, slug s
 		return
 	}
 
-	h.proxyFor(site).ServeHTTP(w, r)
+	// 热门静态资源直接回，不再过隧道（隧道带宽只有几十 KB/s）。
+	uri := r.URL.RequestURI()
+	// 只有 GET/HEAD 能命中缓存；Range 请求也必须原样转发 —— 缓存里是整份内容，
+	// 拿它去回 200 会破坏断点续传。
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Header.Get("Range") == "" {
+		if ent, ok := h.static.get(cacheKey(slug, uri)); ok {
+			if h.serveFromCache(w, r, ent) {
+				return
+			}
+		}
+	}
+
+	r = h.withCapture(r)
+	cap, _ := r.Context().Value(captureKey{}).(*responseCapture)
+	defer func() { h.finishCapture(cap, slug, uri) }()
+
+	// 上游可能把 .js 当 application/octet-stream 发（不压缩），门户侧兜底 gzip。
+	cw := newCompressWriter(w, r)
+	defer cw.Close()
+	h.proxyFor(site).ServeHTTP(cw, r)
 }
 
 // proxyFor 按 (slug, localPort) 缓存 ReverseProxy，避免每请求重建。
@@ -186,11 +216,11 @@ func (h *Handler) proxyFor(site sites.Site) *httputil.ReverseProxy {
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if p, ok := h.cache[key]; ok {
+	if p, ok := h.proxies[key]; ok {
 		return p
 	}
 	p := h.build(site)
-	h.cache[key] = p
+	h.proxies[key] = p
 	return p
 }
 
@@ -235,6 +265,7 @@ func (h *Handler) build(site sites.Site) *httputil.ReverseProxy {
 			// 端口跟着本次请求走（直连 8443 时 Host 带端口，经 CF 时不带）。
 			publicAuthority := h.cfg.PublicAuthority(res.Request.Host, publicHost)
 			rewriteLocation(res.Header, upstream.Host, publicHost, publicAuthority, scheme)
+			h.captureResponse(res)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

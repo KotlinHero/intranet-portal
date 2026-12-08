@@ -5,8 +5,11 @@
 **按域名反代 + 导航页 + 在线状态**。
 
 ```
-使用者 ──https──▶ Cloudflare ──▶ cloudflared ──▶ portal(密码登录) ──▶ 127.0.0.1:<port> ──ssh -R──▶ agent ──▶ 内网网站
+使用者 ──https(443)──▶ Caddy edge ──▶ portal(密码登录) ──▶ 127.0.0.1:<port> ──ssh -R──▶ agent ──▶ 内网网站
 ```
+
+> 2026-12-08 起入口改为 443 直连（`/opt/edge`，Caddy + Let's Encrypt），
+> Cloudflare 隧道已停但保留回滚；历史方案见 `docs/ARCHITECTURE.md` 与 `docs/OPS-LOG.md`。
 
 ## 当前进度
 
@@ -39,18 +42,18 @@ curl -s -H 'Host: intranet.example.com' http://127.0.0.1:9000/api/sites
 curl -si -H 'Host: demo.example.com' http://127.0.0.1:9000/demo/
 ```
 
-`Host` 决定一切，所以本地调试**必须带 `-H 'Host: ...'`**，用浏览器则需要 `hosts` 或者走 cloudflared。
+`Host` 决定一切，所以本地调试**必须带 `-H 'Host: ...'`**，用浏览器则需要 `hosts` 或者走 A 上的 443 入口。
 
 ## 配置（环境变量）
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `LISTEN` | `127.0.0.1:9000` | **只绑回环**；不做 TLS，前面必须有 cloudflared |
+| `LISTEN` | `127.0.0.1:9000` | **只绑回环**；不做 TLS，前面必须有 Caddy 入口（`/opt/edge`） |
 | `DATA_DIR` | `./data` | `sites.json` 所在目录 |
 | `BASE_DOMAIN` | `example.com` | 站点域名后缀 |
 | `PORTAL_HOST` | `intranet.example.com` | 门户自身域名（含导航页/API/healthz） |
 | `PUBLIC_SCHEME` | `https` | 对外协议，用于改写 `Location` |
-| `PUBLIC_PORT` | 空 | 对外端口；留空=协议默认。**一般不用设**：请求 Host 自带端口时以请求为准（直连 8443 场景），经 Cloudflare 时 Host 无端口 → 也不带端口。只有反代把端口吃掉了才需要它兜底 |
+| `PUBLIC_PORT` | 空 | 对外端口；留空=协议默认。**一般不用设**：请求 Host 自带端口时以请求为准；443 入口的 Host 无端口。只有反代把端口吃掉了才需要它兜底 |
 | `LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
 | `ADMIN_TOKEN` | 空 | 管理接口令牌；**为空则管理接口禁用（503）** |
 | `AGENT_TOKEN` | 空 | agent 接口令牌；**为空则 agent 接口禁用（503）** |
@@ -88,7 +91,8 @@ portal（root）只改其中的托管段 —— 不挂载的话 register 只会�
 A 的 SSH host key 由 `data/uplink_host_keys`（或 `UPLINK_HOST_KEYS`）提供，portal 启动时读取；
 改完这个文件要 `docker compose restart portal`（或重跑 `deploy/install.sh`）才生效。
 
-cloudflared 侧只需要两条 ingress（见 `deploy/cloudflared-ingress.yml`）。
+入口侧现在由 A 上的 `/opt/edge` 负责（Caddy 80/443，按 Host 分发）；原
+`deploy/cloudflared-ingress.yml` 仅作历史保留。
 
 ## 安装站点机上的 agent（Win7）
 

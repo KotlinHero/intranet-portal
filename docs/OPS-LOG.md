@@ -152,3 +152,113 @@
   出现过"部署成功但跑旧镜像"；`ci-deploy.sh` 现在比对镜像 ID 并 `--force-recreate`。
 - 实测 GitHub runner → A 的上传带宽很差：12MB 花了 11m26s（≈18KB/s），开 `ssh -C` 后 8m45s。
   仍是整条流水线最慢的一步，见 TODO（对象存储中转）。
+
+## 2026-11-30（备案审核期间：临时恢复旧客户端通道）
+
+背景：京东云备案接入审核中，域名入站仍被云厂商按 SNI/Host 拦截（`https://<A-IP>:8443`
+带 SNI 直接 RST，`Host: <域名>` 返回 403 拦截页，只有 `Host: <A-IP>:<port>` 是 200）。
+过渡期需要让归档的 `simple-ssh-tunnel-manager` 临时接管数据面，**B 机与旧客户端不做任何改动**。
+
+改之前的关键事实：`/var/log/auth.log` 里旧客户端一直用 **`xuzheng` + 密码**从 `198.51.100.x`
+登录（12 次 `Accepted password`，最后一次 2026-11-28 17:20，正是收口前几小时）；
+同一 IP 也是 `tunnel` 公钥的来源，即 B 机出口。
+
+改动（只动 A，全部可回滚）：
+
+1. `/etc/ssh/sshd_config` 末尾追加（备份 `sshd_config.bak-*`）：
+   - `Match User xuzheng` → `GatewayPorts yes`、`AllowTcpForwarding yes`、
+     `AllowAgentForwarding no`、`X11Forwarding no`、`PermitTunnel no`
+     旧客户端是 `ssh -NR <port>:<target>`（**不带绑定地址**），`GatewayPorts no` 时只绑回环，
+     `公网IP:端口` 必然访问不通。
+   - `Match User xuzheng Address 198.51.100.x/32` → `PasswordAuthentication yes`
+     密码面**只对 B 机出口 IP 开放**，其它来源仍然只允许公钥；`tunnel`/`root` 两项都保持 no。
+   - **`Match` 必须写在 `sshd_config` 末尾**：该文件第一行是 `Include sshd_config.d/*.conf`，
+     把 `Match` 放进 drop-in 会让其后的全局指令变成非法配置（`sshd -t` 直接报错）。
+   - 已验证 sshd 9.2 支持 `PasswordAuthentication`/`GatewayPorts` 在 `Match` 内生效
+     （`sshd -T -C user=…,addr=…` 逐项确认）。
+2. `/etc/fail2ban/jail.local` 的 `[DEFAULT]` 加 `ignoreip`（B 机出口 + 管理出口）：
+   旧客户端失败会 5s 重试，不白名单就会被自己的 jail 打进 1h 黑名单（表现是“突然连不上”）。
+   `fail2ban-client reload` 后 `fail2ban-client get sshd ignoreip` 已包含这两个地址。
+3. **安全组没动**：实测 22 / 8443 / **40010–40012** 本就放行（`Connection refused` 而非 timeout），
+   20000（agent 端口）与 39999 被挡。`deploy/inventory.yml` 里 `security_group_open_ports: [22]`
+   与实测不符，已按实测修正。
+
+验证：`sshd -T -C user=xuzheng,addr=<B机出口>` → `passwordauthentication yes` + `gatewayports yes`；
+`addr=任意其它 IP` → 密码 `no`、`gatewayports yes`；`user=tunnel` / `user=root` → 两项都 `no`。
+旧客户端拉起后 A 上 `ss -ltn` 出现 `0.0.0.0:40010`（说明绑定地址已不再是回环），
+`http://<A-IP>:40010/lsehr/index.html` = **200**、`/lsehr/` = 302
+`Location: http://<A-IP>:40010/lsehr/index.html`（Host 是 IP 形式，不会被拦；Tomcat 生成的绝对地址正好可用，
+不需要改写）；带域名 Host 仍是 403 拦截页。
+
+回滚（备案接入通过后**立刻**做）：
+
+```bash
+sed -i '/^# --- 临时回退：旧版 SSH-Tunnel-Manager/,/^# --- 临时回退结束 ---/d' /etc/ssh/sshd_config
+sshd -t && systemctl reload ssh && sshd -T | grep -E '^(passwordauthentication|gatewayports)'  # 期望都不包含 yes
+# ignoreip 可保留（只放行两个固定 IP，无副作用）
+# 安全组收掉 40010–40012；停旧客户端，启回 intranet-agent（20000 那条）
+```
+
+遗留风险：这段时间 `xuzheng`（在 `sudo` 组）重新有了密码面，虽然只对 B 机出口 IP 开放、
+且有 fail2ban 白名单兜底，仍高于收口后的状态；`40010–40012` 对全网可达且无认证（旧架构遗留），
+建议趁这次把安全组来源收窄到 B 机出口 IP。
+
+## 2026-12-08（备案接入完成：443 直连 + DNS 迁回 DNSPod）
+
+京东云备案接入通过：国内家宽对 `<A-IP>:8443` 带 SNI 的 TLS 握手 6/6 成功（0.10s），
+此前按 SNI 重置的现象消失；80/443 也随备案放行。
+
+改动：
+
+1. 新增 `/opt/edge`（独立 compose，Caddy host 网络）作为统一入口：
+   - 80 只做 301；443 按 Host 分发：裸域/`www` → `127.0.0.1:8081`（主页），
+     另一个站点 → `127.0.0.1:8080`，`intranet` 与 `*.example.com` → `127.0.0.1:9000`（门户）。
+   - 证书：Let's Encrypt 泛域名 `*.example.com` + 裸域，DNSPod DNS-01；
+     `/etc/cron.d/edge-cert` 每日 04:17 跑 `/opt/edge/renew-cert.sh`（到期前 30 天才真正续）。
+   - HTTP/3 关闭（`protocols h1 h2`），避免只放 TCP 时浏览器先试 QUIC 再回退。
+2. DNS 从 Cloudflare 迁回 DNSPod（注册商处把 NS 改为 `sow/grasshopper.dnspod.net`）：
+   DNSPod 里 `@`、`www`、`*` 三条 A 记录 → `<A-IP>`，TTL 600；注册局 RDAP 确认委派已生效。
+3. 安全组：删除 `8443`、`40010-40012` 规则；停掉 `/opt/intranet-direct` 的 8443 网关。
+4. 收掉备案期临时回退：删 `sshd_config` 的 `Match User xuzheng` 段（密码 + `GatewayPorts yes`）；
+   `sshd -T` 为 `passwordauthentication no` / `gatewayports no`，agent 的 `127.0.0.1:20000` 正常。
+5. 观察期结束后停 `cloudflared`（`docker compose -f /opt/opengym/docker-compose.yml stop cloudflared`）；
+   配置和容器保留，`start` + NS 改回 Cloudflare 即可回滚。
+
+验证：
+
+- 4 个公共 DNS（8.8.8.8 / 223.5.5.5 / 119.29.29.29 / 114.114.114.114）均返回 `<A-IP>`；
+- 直连：裸域 200、另一个站点 200、门户登录 200、站点子域 302、`www` 301，证书校验通过，
+  TTFB 0.10–0.33s（Cloudflare 时期 1.4–3.8s）；
+- `ss -ltn` 仅 80/443（+ 回环服务），公网扫描只剩 22/80/443。
+
+回滚：腾讯云把 NS 改回 `beau.ns.cloudflare.com` / `irena.ns.cloudflare.com`，
+`docker compose -f /opt/opengym/docker-compose.yml start cloudflared`；直连入口可保留或 `down`。
+
+## 2026-12-08（三站点访问提速：门户侧 gzip + 静态缓存）
+
+**症状**：三个站点都上线后，点开站点要十几秒。
+
+**实测**（A 上直接 curl 隧道口 `127.0.0.1:2000x`，绕开门户）：
+
+- 新建一条隧道连接 0.33–1.79 s；复用热连接 30–60 ms；
+- 隧道吞吐 35–76 KB/s，三条并行合计只剩 30 KB/s（带宽/丢包受限）；
+- A ↔ B 的 TCP：`minrtt` 27–48 ms、`rtt` 120–150 ms、重传 0.5–13%、`rcv_ooopack` 上千（严重乱序）；
+- 元凶：`ext-all.js` 717 499 B 以 `Content-Type: application/octet-stream` 发出，Tomcat 的压缩
+  白名单不含它 → 原样过隧道约 20 s；且上游统一 `Cache-Control: no-store`，浏览器每次刷新重下。
+
+**改动**（门户代码，`internal/proxy/`）：
+
+1. `compress.go`：上游没压的、按扩展名/MIME 判定可压的响应由门户 gzip（跳过已压缩、SSE、<1KB、
+   `Range`）。`DisableCompression` 仍为 true，不替上游解压。
+2. `cache.go`：GET 200、静态后缀/图片/字体、无 `Set-Cookie`、≤8 MB 的响应进程内缓存
+   （`STATIC_CACHE_TTL`，默认 30m，0=关闭），并改写浏览器缓存头 + `ETag`/304。
+   HTML、`Range`、非 GET 不缓存。
+
+**部署**：本地 tar → `scp` 到 `/tmp` → 解到 `/opt/intranet-portal-src` →
+`deploy/install.sh --src … --dir /opt/intranet-portal`（构建 + 重启 + 健康检查通过）。
+部署前把旧镜像打了 `intranet-portal:pre-perf` 标签，回滚：
+`docker tag intranet-portal:pre-perf ghcr.io/kotlinhero/intranet-portal:latest && docker compose up -d --force-recreate`。
+
+**验证**（A 上）：`ext-all.js` 冷访 200 189 B（gzip）/热访 32 ms；css 热访 0.4–0.5 ms；
+`If-None-Match` 回 304（0.4 ms）；三站点首页 200；`docker logs` 无 5xx、无反代失败；
+容器内存 29 MB。公网经 Caddy 热访同一文件 0.6 s（199 644 B）。

@@ -12,8 +12,8 @@
 | M2 | agent 接口（长轮询/状态/公钥登记）+ 客户端调和循环 | ✅ |
 | M3 | 自动更新 + 备份/发布脚本 | ✅ 代码完成 |
 | M3b | 门户内下发 agent（`/agent` 页面 + 单 exe 双击安装 + 在线状态） | ✅ 代码完成（2026-11-30），Win7 真机待验 |
-| **上线** | 门户部署、ingress 切换、B 机安装、安全收口 | 🟡 **进行中**：门户+密码登录已上线；B 机/agent 已接入；安全组待收 |
-| **直连** | 备案接入 → 甩掉 Cloudflare 的跨洋链路 | 🟡 入口已在 A 上就绪（`/opt/intranet-direct`，8443），**卡在备案接入**；见 P6 |
+| **上线** | 门户部署、ingress 切换、B 机安装、安全收口 | 🟡 门户+密码登录、B 机/agent、安全组收口已完成（公网仅 22/80/443）；余 B 机重启/断网演练 |
+| **直连** | 备案接入 → 甩掉 Cloudflare 的跨洋链路 | ✅ 2026-12-08：443 直连 + 真证书 + DNSPod 解析上线；cloudflared 已停（配置保留）；见 P6 |
 
 ---
 
@@ -33,8 +33,8 @@
 
 | # | 事项 | 谁 | 验证 |
 |---|---|---|---|
-| 8 | **云厂商安全组关掉 40010** | **你** | 从公网 `curl 203.0.113.10:40010` 超时 |
-| 9 | **`GatewayPorts no`**（现在 `yes` 会覆盖客户端的 `127.0.0.1` 绑定，实测过） | 你 | ✅ 2026-11-29 已改并 reload；`sshd -T` 为 `gatewayports no`；公网仅 22 |
+| 8 | **云厂商安全组关掉 40010** | **你** | ✅ 2026-12-08 已删 40010-40012（与 8443）；公网只剩 22/80/443 |
+| 9 | **`GatewayPorts no`**（现在 `yes` 会覆盖客户端的 `127.0.0.1` 绑定，实测过） | 你 | ✅ 2026-11-29 已改并 reload；`sshd -T` 为 `gatewayports no`；2026-12-08 复核仍为 no |
 | 10 | `PasswordAuthentication no` + 装 `fail2ban`（22 端口在被爆破，见 OPS-LOG） | 你 | ✅ 2026-11-29 已关密码登录；fail2ban sshd jail 运行中（启动即封 2 个爆破 IP） |
 | 11 | 确认 `tunnel` 账号的 `authorized_keys` 由 portal 托管（托管段存在、权限 600） | 我 | 🟡 2026-11-29 用临时 agent 实测写入成功并已清理；等 B 机 register 后复核 |
 | 12 | （可选）sshd 换高位端口 + 安全组只放行你的出口 IP | 你 | 旧端口不可连 |
@@ -80,6 +80,9 @@
 | 36 | exe 未签名，Win7 上 Chrome/Defender 会给"未知发布者/不常下载"提示 | 低 | 自签名证书 + `signtool`；Win7 对 SHA-256 代码签名需要补丁 |
 | 37 | CI 部署密钥轮转 | 低 | `deploy` 用户的两把 key 没有过期机制；建议每季度换一次（重跑 `ci-setup-a.sh` 即可，旧 key 会被托管段替换） |
 | 38 | 自动部署没有"部署前人工确认" | 低 | 现在合并即上线；要审批就在 workflow 里给 deploy job 加 `environment:`（GitHub 环境可配 required reviewers） |
+| 49 | 站点静态缓存没有主动失效接口 | 中 | 现在只能等 TTL（默认 30m）或重启容器；上游升级后可在门户加"清缓存"按钮，或让 admin 接口 bump 一个 cache epoch |
+| 50 | 首访仍受 B 机出口带宽限制 | 中 | 实测 35–76 KB/s、并行更差；门户侧已把 ext-all.js 从 717 KB 压到 200 KB。要再快只能让 agent 侧开通道压缩（`ssh -C` / x/crypto compress）或换 B 的线路 |
+| 51 | 隧道热连接没有预热 | 低 | 空闲 120s 后首访每条新连接要 0.3–1.8s；可每 45s 对每个启用站点发 1–2 个 HEAD 保活（会多几条上行请求，需评估对老系统的噪音） |
 
 ## P5 文档
 
@@ -93,39 +96,39 @@
 
 ---
 
-## P6 备案接入完成后：切直连、撤 Cloudflare
+## P6 备案接入完成后：切直连、撤 Cloudflare（✅ 2026-12-08 完成）
 
 **为什么做**：Cloudflare 把隧道路由到洛杉矶（`location=lax01–lax13`），实测 71 字节的
 `/healthz` 也要 **1.4–3.8s**；换 `protocol: http2` 无效（p50 1.60s vs 1.57s，已回滚）。
 直连入口本身是快的：**TTFB 0.10–0.13s**（门户首页 0.006s）。
 
-**当前卡点**（2026-11-29 实测，从国内家宽）：A 上 `:8443` 对**带 SNI 的 TLS 握手**会被
-重置 —— `intranet.*` 9/10、`gwxt.*` 10/10、连无关的 `example.com` 也是 9/10 被 RST；
-**不发 SNI 时 5/5 成功且 0.10s**。判断是京东云侧的"域名未接入备案"核查设备按 SNI 拦截。
-A 上已部署 `/opt/intranet-direct`（Caddy + 临时自签名证书 + 泛域名证书签发脚本），
-外部暂时不可用；**Cloudflare 那条路一直完整可回滚**。
+**结果**（2026-12-08）：备案接入通过，`:8443` 带 SNI 不再被重置；入口改为
+`/opt/edge`（Caddy 80/443，按 Host 分发），证书走 DNSPod DNS-01 自动续期；
+注册局 NS 改回 DNSPod；`cloudflared` 已停（容器与配置保留，可回滚）。
+下面保留当时的卡点与执行记录，便于复盘。
 
 | # | 事项 | 验证 |
 |---|---|---|
-| 39 | 查备案接入状态，把上面的 SNI 重置证据提给京东云（问：未接入期间是否所有端口都拦 SNI，还是只拦 80/443） | 8443 带 SNI 握手 10/10 成功 |
-| 40 | 安全组放行 443、关闭 8443（顺带 P1 #8 的 40010 一起收掉） | 公网只剩 443（+受限 22） |
-| 41 | Caddy 端口 8443 → 443：`sed -i 's/^:8443 {/:443 {/' /opt/intranet-direct/Caddyfile && docker compose up -d --force-recreate gateway` | `curl -sS https://intranet.kotlinhero.tech/healthz` = 200 |
-| 42 | 换真证书：`CF_Token=<Zone:DNS:Edit> ./issue-cert.sh <邮箱>`（DNS-01，不占 80/443），并按 `deploy/direct/README.md` 装 cron 续期 | 浏览器不再提示证书不受信任；`openssl x509 -enddate` 90 天 |
-| 43 | DNS：`*.kotlinhero.tech` 从橙云改"仅 DNS"（或 A 记录直指本机）。`intranet.` 可以先留在 CF 后面 | `dig +short gwxt.kotlinhero.tech` 返回 A 的公网 IP |
-| 44 | 三条链路回归：门户登录、站点页、`/agent` 下载、agent 心跳 | 首页 200 / `gwxt` 页面 200 / `sc query intranet-agent` RUNNING |
-| 45 | 关掉 Caddy 的 HTTP/3（或放行 UDP 443）：否则浏览器会先试 QUIC 再回退，白等一截 | 响应头里没有 `Alt-Svc: h3`，或 `curl --http3` 可用 |
-| 46 | 观察一天后停 cloudflared（配置保留，随时可回滚） | `docker compose -f /opt/opengym/docker-compose.yml stop cloudflared` 后一切正常 |
-| 47 | 文档收口：README「登录保护/部署」与 ARCHITECTURE 的入口拓扑改成"直连 + TLS"，并把 SNI 拦截这个坑写进 OPS-LOG | 文档与 A 上实际状态一致 |
+| 48 | **备案审核期间临时回退**：`xuzheng` 密码（仅限 B 机出口 IP）+ `GatewayPorts yes` + 旧客户端绑定 `0.0.0.0:40010`（旧客户端与 B 机未做任何改动） | ✅ 2026-11-30 生效；2026-12-08 已按 `OPS-LOG.md` 回滚步骤收掉（删 Match 段、关闭 40010） |
+| 39 | 确认备案接入状态（8443 带 SNI 不再被 RST） | ✅ 2026-12-08：6/6 成功，TTFB 0.10s |
+| 40 | 安全组放行 443/80，关闭 8443 与 40010-40012 | ✅ 2026-12-08：公网只剩 22/80/443 |
+| 41 | 新增 `/opt/edge` 统一入口（Caddy 80/443，按 Host 分发）；旧 8443 网关停用 | ✅ 2026-12-08：直连 200/301/302，证书通过 |
+| 42 | 真证书：DNSPod DNS-01 泛域名 `*.example.com` + 裸域，cron 自动续期 | ✅ 2026-12-08：LE 证书，`edge-cert` 每日 04:17 |
+| 43 | DNS：NS 改回 DNSPod，`@`/`www`/`*` A → `<A-IP>`，TTL 600 | ✅ 2026-12-08：4 个公共 DNS 均返回 `<A-IP>`；RDAP 确认委派 |
+| 44 | 回归：门户登录、站点页、`/agent` 下载、agent 心跳 | ✅ 2026-12-08：首页 200、门户登录 200、站点子域 302、healthz 200 |
+| 45 | 关闭 HTTP/3（`protocols h1 h2`） | ✅ 响应头无 `Alt-Svc: h3` |
+| 46 | 停 cloudflared（配置保留，随时可回滚） | ✅ 2026-12-08：停后直连全部正常 |
+| 47 | 文档收口：README/ARCHITECTURE/OPS-LOG 改成"直连 + TLS" | ✅ 2026-12-08 本节 |
 
-**回滚**：`docker compose -f /opt/intranet-direct/docker-compose.yml down`；DNS 改回橙云。
-只要 DNS 没有切成灰云，Cloudflare 通路始终可用。
+**回滚**：腾讯云把 NS 改回 `beau.ns.cloudflare.com` / `irena.ns.cloudflare.com`；
+`docker compose -f /opt/opengym/docker-compose.yml start cloudflared`；直连入口可保留。
 
-**注意**：门户的对外端口是"跟随请求"的（Host 带端口就用请求的），所以 8443 和 443 两条
-入口可以并存、各自跳转正确；只有在反代会吃掉端口时才需要设 `PUBLIC_PORT` 兜底。
+**注意**：门户的对外端口是"跟随请求"的（Host 带端口就用请求的），现在只有 443 一条入口；
+只有反代会吃掉端口时才需要设 `PUBLIC_PORT` 兜底。
 
 ## v1.0 完成定义（验收清单）
 
-- [ ] 互联网扫描 A：除 sshd（可选 443）外没有对内网开放的端口
+- [x] 互联网扫描 A：只开放 22/80/443（8443、40010-40012 已删）
 - [x] `https://intranet.example.com` 需要门户密码登录才能打开（未登录跳登录页）
 - [ ] 网页上新增一个内网网站 → **3 秒内**可从 `https://<slug>.example.com` 打开
 - [ ] B 机重启（不登录）后 1 分钟内所有隧道自动恢复
@@ -134,4 +137,4 @@ A 上已部署 `/opt/intranet-direct`（Caddy + 临时自签名证书 + 泛域�
 - [ ] 发布一个新版本 agent → 在更新窗口内自动完成升级，`agent.prev.exe` 保留可回滚
 - [ ] 门户配置里搜不到明文密码/私钥；审计日志能查到"谁在什么时候改了哪个站点"
 - [ ] 旧原型工具已停用，B 上只剩 `intranet-agent` 服务
-- [ ] 备案接入完成：直连入口（443 + 真证书 + 灰云 DNS）可用，Cloudflare 可停（见 P6）
+- [x] 备案接入完成：直连入口（443 + 真证书 + DNSPod 解析）可用，cloudflared 已停（见 P6）
