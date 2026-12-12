@@ -183,9 +183,13 @@ func (h *Handler) serveSite(w http.ResponseWriter, r *http.Request, host, slug s
 	}
 
 	// 根路径直接跳到入口页，省掉一次 302 打到内网应用上（老应用对 "/" 常常 404）。
-	if r.URL.Path == "/" && site.EntryPath != "" {
-		http.Redirect(w, r, h.cfg.PublicURL(r.Host, host)+site.EntryPath, http.StatusFound)
-		return
+	// 注意：入口路径解析后仍是根路径时（"/"、"/?x=1"、"/#/login"）不能跳 ——
+	// 那等于自己跳自己，浏览器会以 ERR_TOO_MANY_REDIRECTS 收场。
+	if r.URL.Path == "/" {
+		if target := entryURL(h.cfg.PublicURL(r.Host, host), site.EntryPath); target != "" {
+			http.Redirect(w, r, target, http.StatusFound)
+			return
+		}
 	}
 
 	// 热门静态资源直接回，不再过隧道（隧道带宽只有几十 KB/s）。
@@ -315,6 +319,25 @@ func rewriteLocation(hdr http.Header, upstreamHost, publicHost, publicAuthority,
 
 func equalHost(a, b string) bool {
 	return strings.EqualFold(normalizeHost(a), normalizeHost(b))
+}
+
+// entryURL 返回根路径应跳转到的入口地址；返回空表示不跳转，直接反代根路径。
+//
+// entryPath 是直接拼在对外域名后面的，所以必须挡住"解析后仍然落在根路径"的写法：
+// 填 "/"、"/?x=1"、"/#/login" 时拼接结果与当前地址相同，浏览器会无限 302。
+func entryURL(publicURL, entryPath string) string {
+	entryPath = strings.TrimSpace(entryPath)
+	if entryPath == "" {
+		return ""
+	}
+	u, err := url.Parse(entryPath)
+	if err != nil {
+		return "" // 坏配置当成没配置：宁可直连根路径，也不要 302 自跳
+	}
+	if u.Path == "" || u.Path == "/" {
+		return ""
+	}
+	return publicURL + entryPath
 }
 
 // normalizeHost 去掉端口并转小写。
