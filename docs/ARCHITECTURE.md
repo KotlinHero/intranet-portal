@@ -487,6 +487,28 @@ Windows 允许**重命名**运行中的 exe，但不允许删除/覆盖。所以
 
 A 到大陆的公网质量差（你们 `update.sh` 里在 ghcr 上踩过 10KB/s），而 **portal 就在 A 上**，走 Cloudflare Tunnel 下载是同一台机器出网；如果实测慢，还可以让 agent 用已有的 SSH 通道下载（给 `tunnel` 配一个 `command=` 只允许取指定文件的账号）。先按 HTTPS 实现，留这个后路。
 
+### 15.6 手动更新：网页上一键「立即更新」（2026-12-12）
+
+自动更新是"跟随最新 + 维护窗口"，适合无感升级；但排障时经常需要**现在**就把某台
+agent 换到最新版本。`/agent` 页面因此多了架构 / 当前版本 / 最新版本三列，落后的行有
+「立即更新」按钮（`POST /agent/update`，需登录会话 + 同源校验，写审计）。
+
+```
+网页点按钮 → portal 写 <DATA_DIR>/agent_updates.json（一台 agent 一条）
+           → agent 下一次 desired（≤25s）拿到 agent{force:true}
+           → agent 跳过 updateWindow → 下载 → 校验 sha256 → 替换自身 → exit 2
+           → SCM 拉起新版本 → status 上报新版本 → portal 删除请求
+```
+
+刻意的约束：
+
+- **只按 agent 上报的 `arch` 选包**。猜错架构（给 386 机器发 amd64）会让 exe 起不来，
+  而回滚逻辑在新 exe 里 —— 永远跑不到，只能人工去现场改名。多台架构未知时宁可不发。
+- 旧版 agent 不带 `agentId`：全站只剩一台没上报架构时，门户按它的 `arch` 认领请求；
+  多台未知就等（新版 agent 会在 desired 里带 `agentId`、在 status 里带 `arch`）。
+- `force` 只跳过维护窗口，**不跳过 sha256 校验**；失败不会留下半截可执行文件。
+- 请求落盘、2 小时超时、可取消；`AGENT_UPDATE_MODE=hold` 只停自动更新，不影响手动。
+
 ## 16. agent 的首次安装：从门户下一个 exe，双击即可
 
 自动更新（§15）解决"已经在跑的 agent 怎么升级"，**首次安装**是另一条路径，且发生在
@@ -623,3 +645,21 @@ agent 侧没有"回滚"概念：上传的 exe 只有在门户 `/agent` 页面被
 
 **没做的**：B 侧（Windows）的 TCP 拥塞控制、SSH 的 `-C` 压缩都依赖 agent，A 上改不了。
 要再快只能换 B 的出口线路，或让 agent 侧开通道压缩。
+
+### 2026-12-12 补：第三层——把压缩挪到隧道之前（agent 侧）
+
+上面的 gzip 在隧道之后，只能省 `A→浏览器`；实测 `ext-all.js` 冷访仍要 ~20 s。
+真正的修法是在 B 上压：`intranet-agent` 的 `internal/compressproxy` 给每条 `ssh -R`
+在 B 上起一个只监听回环的 HTTP 反代，把转发目标指向它，响应当场 gzip 再进隧道。
+浏览器 / 门户 / Caddy 都只看到标准 `Content-Encoding: gzip`，**协议与门户代码零改动**
+（`cache.go` 本来就支持缓存 upstream 的 gzip 响应，`compressWriter` 见到
+`Content-Encoding` 会跳过，`TestSiteCacheFallsBackForNonGzipClient` 钉着）。
+
+- 实测压缩比 2–5x：`font-awesome.css` 39 745 → 7 508 B，`ext-all.js` 717 499 → 约 190–200 KB；
+- 只压文本类 200；`Range`、`HEAD`、`SSE`、`101`、`no-transform`、已压缩、<1 KB 一律透传；
+- `Host` 原样透传（Tomcat 用它生成 302），代理启动失败自动回退直连；
+- 关闭开关：B 的 `agent.json` 里 `"compress": "off"`（认 `false`），重启服务生效。
+
+**注意**：SSH 自身的 `-C` 压缩在 native 模式下走不通 —— `x/crypto/ssh` 的
+`supportedCompressions` 只有 `none`，即使 A 的 sshd 配了 `Compression yes` 也不会协商。
+所以压缩只能做在隧道之前，不能指望 `ssh -C`。

@@ -33,6 +33,7 @@ type Agent struct {
 type Status struct {
 	AgentID  string       `json:"agentId"`
 	Version  string       `json:"version"`
+	Arch     string       `json:"arch,omitempty"` // 处理器架构：决定下发哪个更新包
 	SSHOK    bool         `json:"sshOk"`
 	LastSeen time.Time    `json:"lastSeen"`
 	Remote   string       `json:"remote,omitempty"`
@@ -118,11 +119,40 @@ func (r *Registry) Register(a Agent, fingerprint string) (Agent, error) {
 }
 
 // SetStatus 记录一次心跳。
+//
+// Arch 只由 desired/status 之一带来：旧版 agent 不上报 arch，心跳里是空串，
+// 这里不能把已经记下的架构冲掉。
 func (r *Registry) SetStatus(s Status) {
 	s.LastSeen = time.Now()
 	r.mu.Lock()
+	if s.Arch == "" {
+		if prev, ok := r.status[s.AgentID]; ok {
+			s.Arch = prev.Arch
+		}
+	}
 	r.status[s.AgentID] = s
 	r.mu.Unlock()
+}
+
+// NoteArch 记录 agent 的处理器架构（来自 desired 的 arch 参数）。
+// 只更新已登记 agent 的运行态，不会把它伪造成"在线"（LastSeen 保持原值）。
+func (r *Registry) NoteArch(id, arch string) {
+	arch = strings.TrimSpace(arch)
+	if id == "" || arch == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.agents[id]; !ok {
+		return
+	}
+	st, ok := r.status[id]
+	if ok && st.Arch == arch {
+		return
+	}
+	st.AgentID = id
+	st.Arch = arch
+	r.status[id] = st
 }
 
 // Get 返回登记信息。

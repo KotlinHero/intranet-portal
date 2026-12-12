@@ -21,6 +21,7 @@ import (
 	"github.com/KotlinHero/intranet-portal/internal/agentapi"
 	"github.com/KotlinHero/intranet-portal/internal/agentdist"
 	"github.com/KotlinHero/intranet-portal/internal/agents"
+	"github.com/KotlinHero/intranet-portal/internal/agentupdate"
 	"github.com/KotlinHero/intranet-portal/internal/audit"
 	"github.com/KotlinHero/intranet-portal/internal/auth"
 	"github.com/KotlinHero/intranet-portal/internal/config"
@@ -90,6 +91,10 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("加载 agent 登记表失败: %w", err)
 	}
+	updates, err := agentupdate.Open(filepath.Join(cfg.DataDir, "agent_updates.json"))
+	if err != nil {
+		return fmt.Errorf("加载 agent 更新请求表失败: %w", err)
+	}
 	notifier := agentapi.NewNotifier()
 
 	onChange := func() {
@@ -118,11 +123,14 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		UpdateMode:         cfg.AgentUpdateMode,
 		MinSupported:       cfg.AgentMinSupported,
 	}, store, reg, notifier, log)
+	agentCtl.SetUpdates(updates)
 
 	ui := webui.Handler(cfg, store, checker, webui.Options{
 		Dist:       dist,
 		Agents:     reg,
 		AgentToken: cfg.AgentToken,
+		Updates:    updates,
+		Audit:      al,
 	}, func(mux *http.ServeMux) {
 		adminCtl.Register(mux)
 		agentCtl.Register(mux)

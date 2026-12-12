@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,12 +13,20 @@ import (
 
 	"github.com/KotlinHero/intranet-portal/internal/agentdist"
 	"github.com/KotlinHero/intranet-portal/internal/agents"
+	"github.com/KotlinHero/intranet-portal/internal/agentupdate"
+	"github.com/KotlinHero/intranet-portal/internal/audit"
 	"github.com/KotlinHero/intranet-portal/internal/config"
 	"github.com/KotlinHero/intranet-portal/internal/probe"
 	"github.com/KotlinHero/intranet-portal/internal/sites"
 )
 
 func newUI(t *testing.T, dist *agentdist.Store, reg *agents.Registry, token string) http.Handler {
+	t.Helper()
+	h, _, _ := newUIWithUpdates(t, dist, reg, token)
+	return h
+}
+
+func newUIWithUpdates(t *testing.T, dist *agentdist.Store, reg *agents.Registry, token string) (http.Handler, *agentupdate.Store, *audit.Log) {
 	t.Helper()
 	cfg := &config.Config{
 		PortalHost:   "intranet.example.com",
@@ -30,9 +39,29 @@ func newUI(t *testing.T, dist *agentdist.Store, reg *agents.Registry, token stri
 	if err != nil {
 		t.Fatal(err)
 	}
+	updates, err := agentupdate.Open(filepath.Join(dir, "agent_updates.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	al, err := audit.Open(filepath.Join(dir, "audit.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	return Handler(cfg, store, probe.New(time.Second, time.Second), Options{
-		Dist: dist, Agents: reg, AgentToken: token,
-	}, nil)
+		Dist: dist, Agents: reg, AgentToken: token, Updates: updates, Audit: al,
+	}, nil), updates, al
+}
+
+func postUpdate(t *testing.T, h http.Handler, values url.Values, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "https://intranet.example.com/agent/update", strings.NewReader(values.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	return rr
 }
 
 func newRegistry(t *testing.T) *agents.Registry {
@@ -307,5 +336,146 @@ func TestSitesCarriesAgentReportedState(t *testing.T) {
 	}
 	if !strings.Contains(got.AgentError, "unable to authenticate") {
 		t.Errorf("agentError = %q", got.AgentError)
+	}
+}
+func seedAgentWithVersion(t *testing.T, reg *agents.Registry, id, version, arch string) {
+	t.Helper()
+	if _, err := reg.Register(agents.Agent{ID: id, Label: "B-PC", PublicKey: "ssh-ed25519 " + id}, "fp-"+id); err != nil {
+		t.Fatal(err)
+	}
+	reg.SetStatus(agents.Status{AgentID: id, Version: version, Arch: arch, SSHOK: true})
+}
+
+func TestAgentPageShowsUpdateButtonForOutdatedAgent(t *testing.T) {
+	reg := newRegistry(t)
+	seedAgentWithVersion(t, reg, "a1b2c3d4", "0.4.0", "amd64")
+	dist := seedDist(t, map[string][]byte{
+		agentdist.Filename("0.4.9", "amd64"): []byte("amd64-bin"),
+		agentdist.Filename("0.4.9", "386"):   []byte("386-bin"),
+	})
+	h, _, _ := newUIWithUpdates(t, dist, reg, "")
+
+	body := get(h, "/agent").Body.String()
+	for _, want := range []string{"0.4.9", "可更新", "立即更新", `name="agentId" value="a1b2c3d4"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("页面缺少 %q", want)
+		}
+	}
+}
+
+func TestAgentPageHidesUpdateButtonWhenUpToDate(t *testing.T) {
+	reg := newRegistry(t)
+	seedAgentWithVersion(t, reg, "a1b2c3d4", "0.4.9", "amd64")
+	dist := seedDist(t, map[string][]byte{agentdist.Filename("0.4.9", "amd64"): []byte("x")})
+	h, _, _ := newUIWithUpdates(t, dist, reg, "")
+
+	body := get(h, "/agent").Body.String()
+	if !strings.Contains(body, "最新") {
+		t.Error("应显示“最新”")
+	}
+	if strings.Contains(body, `action="/agent/update"`) {
+		t.Error("已是最新时不该有更新表单")
+	}
+}
+
+func TestAgentPageUnknownArchCannotUpdate(t *testing.T) {
+	reg := newRegistry(t)
+	seedAgentWithVersion(t, reg, "a1b2c3d4", "0.4.0", "") // 旧版 agent 不上报 arch
+	dist := seedDist(t, map[string][]byte{agentdist.Filename("0.4.9", "amd64"): []byte("x")})
+	h, _, _ := newUIWithUpdates(t, dist, reg, "")
+
+	body := get(h, "/agent").Body.String()
+	if !strings.Contains(body, "架构未知") {
+		t.Error("架构未知时应提示原因")
+	}
+	if strings.Contains(body, `action="/agent/update"`) {
+		t.Error("架构未知时不能下发更新")
+	}
+}
+
+func TestAgentUpdatePostQueuesRequest(t *testing.T) {
+	reg := newRegistry(t)
+	seedAgentWithVersion(t, reg, "a1b2c3d4", "0.4.0", "amd64")
+	h, updates, al := newUIWithUpdates(t, nil, reg, "")
+
+	rr := postUpdate(t, h, url.Values{"agentId": {"a1b2c3d4"}, "action": {"update"}}, map[string]string{
+		"Origin": "https://intranet.example.com", "Sec-Fetch-Site": "same-origin",
+	})
+	if rr.Code != http.StatusSeeOther {
+		t.Fatalf("POST /agent/update = %d", rr.Code)
+	}
+	if loc := rr.Header().Get("Location"); loc != "/agent?m=queued" {
+		t.Fatalf("Location = %q", loc)
+	}
+	if _, ok := updates.Get("a1b2c3d4"); !ok {
+		t.Fatal("请求没写进更新表")
+	}
+	entries, err := al.Tail(10)
+	if err != nil || len(entries) == 0 || entries[len(entries)-1].Action != "agent.update.request" {
+		t.Fatalf("审计未记录: %+v err=%v", entries, err)
+	}
+}
+
+func TestAgentUpdatePostCancel(t *testing.T) {
+	reg := newRegistry(t)
+	seedAgentWithVersion(t, reg, "a1b2c3d4", "0.4.0", "amd64")
+	h, updates, _ := newUIWithUpdates(t, nil, reg, "")
+	if err := updates.Put(agentupdate.Request{AgentID: "a1b2c3d4"}); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := postUpdate(t, h, url.Values{"agentId": {"a1b2c3d4"}, "action": {"cancel"}}, nil)
+	if rr.Code != http.StatusSeeOther || rr.Header().Get("Location") != "/agent?m=cancelled" {
+		t.Fatalf("取消结果 = %d %q", rr.Code, rr.Header().Get("Location"))
+	}
+	if _, ok := updates.Get("a1b2c3d4"); ok {
+		t.Fatal("取消后请求应被删除")
+	}
+}
+
+func TestAgentUpdatePostRejectsCrossOrigin(t *testing.T) {
+	reg := newRegistry(t)
+	seedAgentWithVersion(t, reg, "a1b2c3d4", "0.4.0", "amd64")
+	h, updates, _ := newUIWithUpdates(t, nil, reg, "")
+
+	rr := postUpdate(t, h, url.Values{"agentId": {"a1b2c3d4"}, "action": {"update"}}, map[string]string{
+		"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site",
+	})
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("跨源应 403，得到 %d", rr.Code)
+	}
+	if _, ok := updates.Get("a1b2c3d4"); ok {
+		t.Fatal("跨源请求不应写入更新表")
+	}
+}
+
+func TestAgentUpdatePostUnknownAgent(t *testing.T) {
+	reg := newRegistry(t)
+	h, updates, _ := newUIWithUpdates(t, nil, reg, "")
+	rr := postUpdate(t, h, url.Values{"agentId": {"nope"}, "action": {"update"}}, nil)
+	if rr.Code != http.StatusSeeOther || rr.Header().Get("Location") != "/agent?m=unknown" {
+		t.Fatalf("未知 agent 结果 = %d %q", rr.Code, rr.Header().Get("Location"))
+	}
+	if len(updates.List()) != 0 {
+		t.Fatal("未知 agent 不应写入请求")
+	}
+}
+
+func TestAgentPageShowsPendingRequest(t *testing.T) {
+	reg := newRegistry(t)
+	seedAgentWithVersion(t, reg, "a1b2c3d4", "0.4.0", "amd64")
+	h, updates, _ := newUIWithUpdates(t, nil, reg, "")
+	if err := updates.Put(agentupdate.Request{AgentID: "a1b2c3d4"}); err != nil {
+		t.Fatal(err)
+	}
+
+	body := get(h, "/agent").Body.String()
+	for _, want := range []string{"已请求", "取消"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("页面缺少 %q", want)
+		}
+	}
+	if strings.Contains(body, `name="action" value="update"`) {
+		t.Error("已请求时不应再显示更新表单")
 	}
 }

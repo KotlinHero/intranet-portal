@@ -23,6 +23,7 @@ import (
 
 	"github.com/KotlinHero/intranet-portal/internal/agentdist"
 	"github.com/KotlinHero/intranet-portal/internal/agents"
+	"github.com/KotlinHero/intranet-portal/internal/agentupdate"
 	"github.com/KotlinHero/intranet-portal/internal/sites"
 )
 
@@ -51,11 +52,12 @@ type Config struct {
 
 // Controller 实现 /api/agent/*。
 type Controller struct {
-	cfg    Config
-	store  *sites.Store
-	agents *agents.Registry
-	notify *Notifier
-	log    *slog.Logger
+	cfg     Config
+	store   *sites.Store
+	agents  *agents.Registry
+	notify  *Notifier
+	log     *slog.Logger
+	updates *agentupdate.Store // 网页上手动点的更新请求；nil 表示只用自动更新
 
 	keysMu sync.Mutex
 }
@@ -67,6 +69,9 @@ func New(cfg Config, store *sites.Store, reg *agents.Registry, notify *Notifier,
 	}
 	return &Controller{cfg: cfg, store: store, agents: reg, notify: notify, log: log}
 }
+
+// SetUpdates 注入"手动更新请求"表（nil 表示禁用该能力，只保留自动更新）。
+func (c *Controller) SetUpdates(s *agentupdate.Store) { c.updates = s }
 
 // Register 挂路由。
 func (c *Controller) Register(mux *http.ServeMux) {
@@ -99,13 +104,15 @@ type desiredSite struct {
 	EntryPath string `json:"entryPath,omitempty"`
 }
 
-// agentUpdate 是自动更新指令。
+// agentUpdate 是更新指令。
 type agentUpdate struct {
 	TargetVersion string `json:"targetVersion"`
 	MinSupported  string `json:"minSupported,omitempty"`
 	DownloadPath  string `json:"downloadPath"`
 	SHA256        string `json:"sha256"`
 	Size          int64  `json:"size"`
+	// Force 表示运维在网页上手动点的更新：agent 应跳过维护窗口立即执行。
+	Force bool `json:"force,omitempty"`
 }
 
 type desiredResp struct {
@@ -145,8 +152,22 @@ func (c *Controller) handleDesired(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	arch := archOf(r)
 	resp := desiredResp{Revision: c.store.Revision(), Uplink: c.cfg.Uplink, Sites: []desiredSite{}}
-	resp.Agent = c.updateFor(archOf(r))
+	resp.Agent = c.updateFor(arch)
+
+	// 手动更新请求只对目标 agent 生效。旧版 agent 不带 agentId：如果全站
+	// 只剩一台还没上报架构，就把这次请求认领给它（架构取自本次的 arch 参数）。
+	agentID := strings.TrimSpace(r.URL.Query().Get("agentId"))
+	if agentID == "" {
+		agentID = c.soleUnknownArchAgent()
+	}
+	if agentID != "" {
+		c.agents.NoteArch(agentID, arch)
+		if manual := c.manualUpdateFor(agentID, arch); manual != nil {
+			resp.Agent = manual
+		}
+	}
 	for _, s := range c.store.List() {
 		if !s.Enabled {
 			continue // 停用的站点不下发 → agent 会把对应隧道停掉
@@ -174,6 +195,72 @@ func (c *Controller) updateFor(arch string) *agentUpdate {
 		SHA256:        a.SHA256,
 		Size:          a.Size,
 	}
+}
+
+// manualUpdateFor 组装"网页上手动点的那次更新"：按 agent 的架构选包，并带 force。
+// 已经是最新版本时顺手把请求清掉，避免网页上一直显示"已请求"。
+func (c *Controller) manualUpdateFor(agentID, arch string) *agentUpdate {
+	if c.updates == nil || c.cfg.Dist == nil {
+		return nil
+	}
+	now := time.Now()
+	req, ok := c.updates.Get(agentID)
+	if !ok || req.Expired(now) {
+		return nil
+	}
+	// 失败重试要有上限：agent 下载失败后会在下一次心跳里再次拿到同一条指令，
+	// 不设门槛就变成每 25 秒重下一次安装包。
+	if req.Attempts >= agentupdate.MaxAttempts {
+		return nil
+	}
+	if !req.SentAt.IsZero() && now.Sub(req.SentAt) < agentupdate.RetryCooldown {
+		return nil
+	}
+	art, ok := c.cfg.Dist.Latest(arch)
+	if !ok {
+		return nil
+	}
+	if cur := c.currentVersion(agentID); cur != "" && agentdist.CompareVersions(art.Version, cur) <= 0 {
+		_ = c.updates.Delete(agentID)
+		return nil
+	}
+	// 记下这次解析出的目标版本，agent 上报到它就算完成（见 handleStatus）。
+	req.TargetVersion = art.Version
+	req.ResolvedAt = now
+	req.Attempts++
+	req.SentAt = now
+	_ = c.updates.Put(req)
+	return &agentUpdate{
+		TargetVersion: art.Version,
+		MinSupported:  c.cfg.MinSupported,
+		DownloadPath:  "/api/agent/v1/binary?arch=" + arch,
+		SHA256:        art.SHA256,
+		Size:          art.Size,
+		Force:         true,
+	}
+}
+
+func (c *Controller) currentVersion(agentID string) string {
+	if st, ok := c.agents.StatusOf(agentID); ok {
+		return st.Version
+	}
+	return ""
+}
+
+// soleUnknownArchAgent 返回"唯一一台还没上报架构的已登记 agent"。
+// 多台都未知时返回空：宁可让网页提示"架构未知"，也不能猜错架构把 386 机器刷成 amd64。
+func (c *Controller) soleUnknownArchAgent() string {
+	var unknown []string
+	for _, a := range c.agents.List() {
+		if st, ok := c.agents.StatusOf(a.ID); ok && st.Arch != "" {
+			continue
+		}
+		unknown = append(unknown, a.ID)
+	}
+	if len(unknown) == 1 {
+		return unknown[0]
+	}
+	return ""
 }
 
 func archOf(r *http.Request) string {
@@ -226,6 +313,7 @@ func (c *Controller) handleBinary(w http.ResponseWriter, r *http.Request) {
 type statusReq struct {
 	AgentID      string              `json:"agentId"`
 	AgentVersion string              `json:"agentVersion"`
+	Arch         string              `json:"arch,omitempty"` // runtime.GOARCH，旧版 agent 不发
 	SSHOK        bool                `json:"sshOk"`
 	Sites        []agents.SiteStatus `json:"sites"`
 }
@@ -244,10 +332,19 @@ func (c *Controller) handleStatus(w http.ResponseWriter, r *http.Request) {
 	c.agents.SetStatus(agents.Status{
 		AgentID: req.AgentID,
 		Version: req.AgentVersion,
+		Arch:    req.Arch,
 		SSHOK:   req.SSHOK,
 		Remote:  clientIP(r),
 		Sites:   req.Sites,
 	})
+
+	// 手动更新完成：上报版本追平目标版本，清掉请求（网页上"已请求"消失）。
+	if c.updates != nil {
+		if u, ok := c.updates.Get(req.AgentID); ok && u.TargetVersion != "" &&
+			agentdist.CompareVersions(req.AgentVersion, u.TargetVersion) >= 0 {
+			_ = c.updates.Delete(req.AgentID)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
