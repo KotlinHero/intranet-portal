@@ -105,6 +105,10 @@ deploy/ci-setup-a.sh       A 侧一次性配置：deploy 用户 + 强制命令 +
   （`internal/proxy/compress.go`、`cache.go`）：上游没压的按扩展名兜底 gzip；静态资源
   进程内缓存 + 把上游的 `no-store` 改写成 `private,max-age`（`STATIC_CACHE_TTL`，默认 30m，0=关）。
   HTML 和 `Range` 请求不缓存。Caddy 的 `encode` 只压 `Caddy→浏览器` 那一段，对隧道没用。
+  **2026-12-12 起，真正省隧道字节的压缩在站点机侧**（`intranet-agent/internal/compressproxy`，
+  默认开）：B 上先把文本响应 gzip 再进 `ssh -R`，压缩比 2–5x；门户看到的已是
+  `Content-Encoding: gzip`，`compressWriter` 会跳过、`cache.go` 照常缓存这种响应。
+  门户这两层仍然有用（A→浏览器、第二次访问），别删；也不要改成"解压后再压"。
   改这两块必须跑 `go test ./internal/proxy/`（压缩/缓存/304 都有用例）。
 - **`authorized_keys` 的属主/权限会让 sshd 直接拒绝认证**：portal 在容器里以 root 写这个文件，
   而宿主机 sshd 是以 `tunnel` 身份读的 —— root:root 0600 会让它报

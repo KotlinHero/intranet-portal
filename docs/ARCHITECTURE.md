@@ -623,3 +623,21 @@ agent 侧没有"回滚"概念：上传的 exe 只有在门户 `/agent` 页面被
 
 **没做的**：B 侧（Windows）的 TCP 拥塞控制、SSH 的 `-C` 压缩都依赖 agent，A 上改不了。
 要再快只能换 B 的出口线路，或让 agent 侧开通道压缩。
+
+### 2026-12-12 补：第三层——把压缩挪到隧道之前（agent 侧）
+
+上面的 gzip 在隧道之后，只能省 `A→浏览器`；实测 `ext-all.js` 冷访仍要 ~20 s。
+真正的修法是在 B 上压：`intranet-agent` 的 `internal/compressproxy` 给每条 `ssh -R`
+在 B 上起一个只监听回环的 HTTP 反代，把转发目标指向它，响应当场 gzip 再进隧道。
+浏览器 / 门户 / Caddy 都只看到标准 `Content-Encoding: gzip`，**协议与门户代码零改动**
+（`cache.go` 本来就支持缓存 upstream 的 gzip 响应，`compressWriter` 见到
+`Content-Encoding` 会跳过，`TestSiteCacheFallsBackForNonGzipClient` 钉着）。
+
+- 实测压缩比 2–5x：`font-awesome.css` 39 745 → 7 508 B，`ext-all.js` 717 499 → 约 190–200 KB；
+- 只压文本类 200；`Range`、`HEAD`、`SSE`、`101`、`no-transform`、已压缩、<1 KB 一律透传；
+- `Host` 原样透传（Tomcat 用它生成 302），代理启动失败自动回退直连；
+- 关闭开关：B 的 `agent.json` 里 `"compress": "off"`（认 `false`），重启服务生效。
+
+**注意**：SSH 自身的 `-C` 压缩在 native 模式下走不通 —— `x/crypto/ssh` 的
+`supportedCompressions` 只有 `none`，即使 A 的 sshd 配了 `Compression yes` 也不会协商。
+所以压缩只能做在隧道之前，不能指望 `ssh -C`。
