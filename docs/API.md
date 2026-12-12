@@ -62,6 +62,23 @@
 服务端渲染的 HTML（无前端依赖）。列出每个架构的最新 agent、大小、sha256、下载链接，
 以及已登记站点机的在线状态；`AGENT_TOKEN` 折叠展示（未配置时不显示该区块）。
 
+每台 agent 还会显示 `arch` 与版本，并和该架构的最新产物比较：落后的行有「立即更新」按钮，
+已下发但还没完成的行显示「已请求 · x 分钟前」和「取消」。按钮是普通表单：
+
+```
+POST /agent/update            （application/x-www-form-urlencoded）
+agentId=a1b2c3d4&action=update|cancel
+```
+
+- 需要登录会话；写请求校验同源（`Origin` 的 Host 必须是门户域名、`Sec-Fetch-Site` 必须
+  same-origin/none/缺失），否则 **403**；
+- 成功 → **303** 到 `/agent?m=queued|cancelled`；未知 agent → `m=unknown`；
+- 写审计：`agent.update.request` / `agent.update.cancel`（`slug` 字段是 agentId）。
+
+请求落盘在 `<DATA_DIR>/agent_updates.json`，门户重启不丢；默认 2 小时未完成视为超时。
+实际下发发生在 agent 下一次 `GET /api/agent/desired`（长轮询上限 25 秒）：门户按它的
+`arch` 选包，并在 `agent` 块里带 `force: true`。
+
 未登录访问 → 302 到 `/login?next=/agent`（**不是**豁免路径）。
 
 ### `GET /agent/download?arch=386|amd64|arm64`（需要登录会话）
@@ -88,11 +105,17 @@
       "agentId": "a1b2c3d4",
       "label": "B-PC",
       "version": "0.4.0",
+      "arch": "amd64",
+      "archKnown": true,
+      "latestVersion": "0.4.9",
+      "outdated": true,
       "online": true,
       "sshOk": true,
       "lastSeen": "2026-11-30T09:59:53+08:00",
       "remote": "203.0.113.9",
-      "sites": [{ "slug": "demo", "state": "running" }]
+      "sites": [{ "slug": "demo", "state": "running" }],
+      "pendingUpdate": false,
+      "canUpdate": true
     }
   ]
 }
@@ -166,6 +189,15 @@ agent 轮询/长轮询的期望状态。
 }
 ```
 
+参数：
+
+| 参数 | 说明 |
+|---|---|
+| `revision` | 上次拿到的清单版本，用于长轮询比对 |
+| `wait` | 长轮询挂起上限（服务端封顶 25s）；不带则立即返回 |
+| `arch` | `386`/`amd64`/`arm64`，决定下发哪个更新包；缺省 `amd64` |
+| `agentId` | 本机 ID。门户靠它把「网页手动更新」只发给这台机器；旧版 agent 不带，见下 |
+
 **长轮询**：带 `?revision=N&wait=25s`。若清单 revision 仍等于 N，服务端挂起到变更或超时
 （超时上限由 `--long-poll` 控制，默认 25s）。网页上一改清单，长轮询立即返回，
 隧道启动延迟从 30s 降到 <1s。
@@ -177,12 +209,30 @@ agent 写进 `known_hosts` 后严格校验；为空时 agent 首次连接按 TOF
 
 `?arch=386|amd64` 决定自动更新下发哪个架构；不传默认 `amd64`（32 位 agent 必须带 `arch=386`）。
 
+**手动更新（`force`）**：运维在 `/agent` 页点「立即更新」后，门户为这台 agent 存一条请求；
+它下次来 `desired` 时，`agent` 块里多一个 `"force": true`，agent 应**跳过维护窗口**立即执行。
+
+- 只发给请求里 `agentId` 命中的那台；旧版 agent 不带 `agentId` 时，如果全站只剩一台
+  agent 没上报 `arch`，门户会把这次请求认领给它（架构取自本次的 `arch` 参数）；
+  多台都未知时**不发**（宁可等，也不能把 386 机器刷成 amd64 —— 装错的 exe 起不来，
+  agent 里的回滚逻辑也就永远跑不到）。
+- 只按已上报的 `arch` 选包；完成判据是 agent 下一次 `status` 的 `agentVersion` ≥
+  `targetVersion`，门户随即删掉请求。
+- **失败退避**：同一请求最多下发 3 次，两次之间至少隔 10 分钟（下载失败时 agent 会在
+  下一次心跳里再拿到同一条指令，没有这两个上限就会变成每 25 秒重下一次安装包）。
+- **兼容旧版 agent**：不认识 `force` 的旧版本会忽略它、仍按自己的维护窗口执行；
+  等它自动升级到支持 `force` 的版本后，按钮才是真正的"立即"。
+- `AGENT_UPDATE_MODE=hold` 只停自动更新，不影响手动请求。
+
 ### `POST /api/agent/status`（M2，已实现）
 
 ```json
-{ "agentId": "site-a", "agentVersion": "0.2.0", "sshOk": true,
+{ "agentId": "site-a", "agentVersion": "0.2.0", "arch": "amd64", "sshOk": true,
   "sites": [ { "slug": "demo", "state": "running", "since": "…", "lastError": null } ] }
 ```
+
+`arch` 用于网页比较版本 / 选更新包；旧版 agent 不发，门户会保留上次从 `desired` 学到的值。
+上报的版本 ≥ 未完成的手动更新目标版本时，门户自动清除那条更新请求。
 
 ### `POST /api/agent/register`（M2，已实现）
 
@@ -220,10 +270,10 @@ portal 按语义版本取每个架构最新的一个；拷入新文件立即生�
 
 ```json
 "agent": { "targetVersion": "0.3.1", "downloadPath": "/api/agent/v1/binary?arch=amd64",
-           "sha256": "…", "size": 6641664, "minSupported": "0.2.0" }
+           "sha256": "…", "size": 6641664, "minSupported": "0.2.0", "force": false }
 ```
 
-`AGENT_UPDATE_MODE=hold` 时不下发此块。
+`AGENT_UPDATE_MODE=hold` 时不下发自动更新块；网页手动更新仍会下发（带 `"force": true`）。
 
 返回 agent 二进制，响应头 `X-Checksum-SHA256`；支持 `Range` 续传。接口版本代号固定为 `v1`，
 即使将来协议演进也要长期可用 —— 老 agent 靠它完成自我更新。

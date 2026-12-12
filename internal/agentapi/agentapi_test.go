@@ -16,6 +16,7 @@ import (
 
 	"github.com/KotlinHero/intranet-portal/internal/agentdist"
 	"github.com/KotlinHero/intranet-portal/internal/agents"
+	"github.com/KotlinHero/intranet-portal/internal/agentupdate"
 	"github.com/KotlinHero/intranet-portal/internal/sites"
 )
 
@@ -455,5 +456,185 @@ func TestAuthorizedKeysIsReadableBySSHD(t *testing.T) {
 	}
 	if mode&0o022 != 0 {
 		t.Fatalf("authorized_keys 权限 %o：组/其他人可写，sshd StrictModes 会拒绝", mode)
+	}
+}
+
+// enableUpdates 给 env 装上"手动更新"所需的依赖：请求表 + 二进制目录。
+func (e *env) enableUpdates(t *testing.T) (*agentupdate.Store, string) {
+	t.Helper()
+	dir := t.TempDir()
+	updates, err := agentupdate.Open(filepath.Join(dir, "agent_updates.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.ctrl.SetUpdates(updates)
+	distDir := filepath.Join(dir, "dist")
+	if err := os.MkdirAll(distDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.ctrl.cfg.Dist = agentdist.New(distDir)
+	return updates, distDir
+}
+
+func writeArtifact(t *testing.T, dir, version, arch string) {
+	t.Helper()
+	path := filepath.Join(dir, agentdist.Filename(version, arch))
+	if err := os.WriteFile(path, []byte(version+"-"+arch), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestManualUpdateForcesOnlyThatAgent(t *testing.T) {
+	e := newEnv(t, "")
+	updates, distDir := e.enableUpdates(t)
+	writeArtifact(t, distDir, "0.9.0", "amd64")
+
+	if _, err := e.registry.Register(agents.Agent{ID: "aaaa", PublicKey: "ssh-ed25519 A"}, "fp"); err != nil {
+		t.Fatal(err)
+	}
+	e.registry.SetStatus(agents.Status{AgentID: "aaaa", Version: "0.4.0", Arch: "amd64", SSHOK: true})
+	if err := updates.Put(agentupdate.Request{AgentID: "aaaa"}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, body := e.get(t, "/api/agent/desired?arch=amd64&agentId=aaaa", testToken)
+	agent, ok := body["agent"].(map[string]any)
+	if !ok {
+		t.Fatalf("desired 没有 agent 字段: %v", body)
+	}
+	if agent["targetVersion"] != "0.9.0" || agent["force"] != true {
+		t.Fatalf("手动更新指令不对: %v", agent)
+	}
+	if agent["downloadPath"] != "/api/agent/v1/binary?arch=amd64" {
+		t.Fatalf("downloadPath = %v", agent["downloadPath"])
+	}
+
+	// 别的 agent 只会拿到普通的自动更新（没有 force）。
+	_, other := e.get(t, "/api/agent/desired?arch=amd64&agentId=bbbb", testToken)
+	otherAgent, _ := other["agent"].(map[string]any)
+	if otherAgent["force"] == true {
+		t.Fatalf("更新请求不该发给别的 agent: %v", otherAgent)
+	}
+
+	// 上报新版本 → 请求自动清除。
+	e.post(t, "/api/agent/status",
+		"{\"agentId\":\"aaaa\",\"agentVersion\":\"0.9.0\",\"arch\":\"amd64\",\"sshOk\":true}", testToken)
+	if _, ok := updates.Get("aaaa"); ok {
+		t.Fatal("版本追平后更新请求应被清除")
+	}
+}
+
+// 旧版 agent 不带 agentId：全站只剩一台没上报架构时，用它的 arch 认领请求。
+func TestDesiredAttributesSoleUnknownArchAgent(t *testing.T) {
+	e := newEnv(t, "")
+	updates, distDir := e.enableUpdates(t)
+	writeArtifact(t, distDir, "0.9.0", "386")
+
+	if _, err := e.registry.Register(agents.Agent{ID: "aaaa", PublicKey: "ssh-ed25519 A"}, "fp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := updates.Put(agentupdate.Request{AgentID: "aaaa"}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, body := e.get(t, "/api/agent/desired?arch=386", testToken)
+	agent, ok := body["agent"].(map[string]any)
+	if !ok || agent["force"] != true {
+		t.Fatalf("应把请求认领给唯一未知架构的 agent: %v", body)
+	}
+	if agent["downloadPath"] != "/api/agent/v1/binary?arch=386" {
+		t.Fatalf("应按 386 选包: %v", agent["downloadPath"])
+	}
+	if st, ok := e.registry.StatusOf("aaaa"); !ok || st.Arch != "386" {
+		t.Fatalf("架构没记下来: %+v", st)
+	}
+}
+
+// 两台都没上报架构时不能猜：猜错会把 386 机器刷成 amd64。
+func TestDesiredDoesNotGuessWithMultipleUnknownArch(t *testing.T) {
+	e := newEnv(t, "")
+	updates, distDir := e.enableUpdates(t)
+	writeArtifact(t, distDir, "0.9.0", "amd64")
+
+	for _, id := range []string{"aaaa", "bbbb"} {
+		if _, err := e.registry.Register(agents.Agent{ID: id, PublicKey: "ssh-ed25519 " + id}, "fp-"+id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := updates.Put(agentupdate.Request{AgentID: "aaaa"}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, body := e.get(t, "/api/agent/desired?arch=amd64", testToken)
+	if agent, ok := body["agent"].(map[string]any); ok && agent["force"] == true {
+		t.Fatalf("多台未知架构时不该下发手动更新: %v", agent)
+	}
+	for _, id := range []string{"aaaa", "bbbb"} {
+		if st, _ := e.registry.StatusOf(id); st.Arch != "" {
+			t.Fatalf("不该给 %s 猜架构: %+v", id, st)
+		}
+	}
+}
+
+func TestStatusCarriesArch(t *testing.T) {
+	e := newEnv(t, "")
+	e.post(t, "/api/agent/status",
+		"{\"agentId\":\"aaaa\",\"agentVersion\":\"0.4.9\",\"arch\":\"386\",\"sshOk\":true}", testToken)
+	st, ok := e.registry.StatusOf("aaaa")
+	if !ok || st.Arch != "386" || st.Version != "0.4.9" {
+		t.Fatalf("status 没带上 arch: %+v", st)
+	}
+}
+
+// 下载失败时 agent 会在下一次心跳里再拿到同一条指令：必须退避 + 限次，
+// 否则就是每 25 秒重下一次 8MB。
+func TestManualUpdateBacksOffAndStops(t *testing.T) {
+	e := newEnv(t, "")
+	updates, distDir := e.enableUpdates(t)
+	writeArtifact(t, distDir, "0.9.0", "amd64")
+
+	if _, err := e.registry.Register(agents.Agent{ID: "aaaa", PublicKey: "ssh-ed25519 A"}, "fp"); err != nil {
+		t.Fatal(err)
+	}
+	e.registry.SetStatus(agents.Status{AgentID: "aaaa", Version: "0.4.0", Arch: "amd64", SSHOK: true})
+	if err := updates.Put(agentupdate.Request{AgentID: "aaaa"}); err != nil {
+		t.Fatal(err)
+	}
+
+	force := func() bool {
+		t.Helper()
+		_, body := e.get(t, "/api/agent/desired?arch=amd64&agentId=aaaa", testToken)
+		agent, _ := body["agent"].(map[string]any)
+		return agent != nil && agent["force"] == true
+	}
+
+	if !force() {
+		t.Fatal("第一次应下发")
+	}
+	if force() {
+		t.Fatal("冷却期内（10 分钟）不应重复下发")
+	}
+
+	// 模拟冷却结束，连续重试到上限。
+	for i := 0; i < 5; i++ {
+		req, ok := updates.Get("aaaa")
+		if !ok {
+			t.Fatal("请求不见了")
+		}
+		req.SentAt = time.Now().Add(-agentupdate.RetryCooldown - time.Minute)
+		if err := updates.Put(req); err != nil {
+			t.Fatal(err)
+		}
+		_ = force()
+	}
+	req, _ := updates.Get("aaaa")
+	if req.Attempts != agentupdate.MaxAttempts {
+		t.Fatalf("Attempts = %d，期望 %d", req.Attempts, agentupdate.MaxAttempts)
+	}
+
+	req.SentAt = time.Now().Add(-agentupdate.RetryCooldown - time.Minute)
+	_ = updates.Put(req)
+	if force() {
+		t.Fatalf("达到 %d 次上限后不该再下发", agentupdate.MaxAttempts)
 	}
 }

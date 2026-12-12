@@ -13,6 +13,8 @@ import (
 
 	"github.com/KotlinHero/intranet-portal/internal/agentdist"
 	"github.com/KotlinHero/intranet-portal/internal/agents"
+	"github.com/KotlinHero/intranet-portal/internal/agentupdate"
+	"github.com/KotlinHero/intranet-portal/internal/audit"
 	"github.com/KotlinHero/intranet-portal/internal/config"
 	"github.com/KotlinHero/intranet-portal/internal/probe"
 	"github.com/KotlinHero/intranet-portal/internal/sites"
@@ -23,9 +25,11 @@ var staticFS embed.FS
 
 // Options 是门户页面额外需要的依赖（nil 表示对应功能不可用）。
 type Options struct {
-	Dist       *agentdist.Store // agent 二进制目录（/agent 下载页用）
-	Agents     *agents.Registry // 站点机登记表（状态显示用）
-	AgentToken string           // 安装时用到的 AGENT_TOKEN，仅在登录后的下载页展示
+	Dist       *agentdist.Store   // agent 二进制目录（/agent 下载页用）
+	Agents     *agents.Registry   // 站点机登记表（状态显示用）
+	AgentToken string             // 安装时用到的 AGENT_TOKEN，仅在登录后的下载页展示
+	Updates    *agentupdate.Store // 网页手动更新请求（nil 则按钮不可用）
+	Audit      *audit.Log         // 手动更新要留审计
 }
 
 // Handler 返回门户自身的 mux（挂在 portalHost 上）。
@@ -53,6 +57,8 @@ func Handler(cfg *config.Config, store *sites.Store, checker *probe.Checker, opt
 		dist:       opts.Dist,
 		agents:     opts.Agents,
 		agentToken: opts.AgentToken,
+		updates:    opts.Updates,
+		audit:      opts.Audit,
 	})
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {

@@ -118,6 +118,10 @@ deploy/ci-setup-a.sh       A 侧一次性配置：deploy 用户 + 强制命令 +
 - **`docker compose up -d` 不保证换上新镜像**：镜像 tag 一直是 `:latest`，配置没变时
   Compose 判定"无需变更"，容器继续跑旧镜像（实测：构建成功、`StartedAt` 没变）。
   `deploy/ci-deploy.sh` 因此在部署后比对镜像 ID，不一致就 `--force-recreate` 并重新等健康检查。
+- **手动更新只按 agent 上报的 `arch` 选包**：给 386 机器发 amd64 的 exe 会让它永远起不来，
+  而回滚逻辑在新 exe 里、根本跑不到 —— 只能去现场改名。所以 `/agent` 页在架构未知 /
+  多台未知时故意不给按钮；`force` 只跳过维护窗口，不跳过 sha256。更新请求落
+  `data/agent_updates.json`（0600），2 小时超时，可取消，动作写审计。
 - **CI 的版本号只能是 `0.4.<run_number>` 或 tag**：`agentdist.CompareVersions` 只比前三段数字、
   后缀按字典序，`0.4.0-dev.9` 会被判成比 `0.4.0-dev.12` 新 → agent 永远不升级。
 
