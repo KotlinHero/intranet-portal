@@ -607,12 +607,15 @@ agent 侧没有"回滚"概念：上传的 exe 只有在门户 `/agent` 页面被
 两处改动（`internal/proxy/compress.go`、`internal/proxy/cache.go`）：
 
 1. **门户侧 gzip 兜底**：上游已经压过的（css、`.jsc`）原样透传不动；按扩展名判定可压的响应
-   （`.js`/`.jsc`/`.css`/`.json`/`.svg`/`.map` …）如果上游没压，由门户 gzip 后发给浏览器。
+   （`.js`/`.jsc`/`.css`/`.json`/`.svg`/`.map` …）如果上游没压，由门户压后发给浏览器：
+   客户端支持 `br` 时用 brotli（JS/CSS 通常比 gzip 再小 15–20%），否则退回 gzip；
+   `COMPRESS_BROTLI=0` 可一键关掉。
    `upstreamTransport.DisableCompression` 仍为 `true`——门户不替上游解压。
 2. **静态资源缓存**：GET 200、静态后缀/图片/字体、无 `Set-Cookie`、≤8 MB 的响应进门户内存缓存
    （默认 30 分钟，`STATIC_CACHE_TTL` 可调，`0` 关闭），同时把上游的 `no-store` 改写成
    `private, max-age=<TTL>` 并给 `ETag`：第二个用户/第二次访问不再过隧道；浏览器在 TTL 内
-   直接用本地副本，来复验时门户直接回 304。
+   直接用本地副本，来复验时门户直接回 304。**内容哈希 URL**（`manage.<hash>.js`、`?v=<hash>`）
+   用更长的 `STATIC_CACHE_IMMUTABLE_TTL`（默认 168h）：这类资源内容一变 URL 就变，不必每小时回源。
 
 **边界**：
 
@@ -620,6 +623,10 @@ agent 侧没有"回滚"概念：上传的 exe 只有在门户 `/agent` 页面被
 - `Range` 请求既不进缓存、也不命中缓存（否则会破坏断点续传/大文件导出）；
 - 缓存随清单变更清空（`Handler.Invalidate`）；
 - 上游换版本最多滞后一个 TTL（默认 30 分钟）。真要立刻生效就重启容器或调小 TTL。
+
+**站点级 CSP**（`internal/proxy/csp.go`）：老系统把内网服务器写成绝对 URL，访问者不在那个网段
+时会挂到 TCP 超时（实测 20 秒级），同步脚本还会阻塞解析。站点可以配一条 CSP，由门户追加到
+**HTML** 响应上，让浏览器在发请求前就拦掉。默认关闭、按站点开关（见 `docs/API.md`）。
 
 **没做的**：B 侧（Windows）的 TCP 拥塞控制、SSH 的 `-C` 压缩都依赖 agent，A 上改不了。
 要再快只能换 B 的出口线路，或让 agent 侧开通道压缩。

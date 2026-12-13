@@ -44,6 +44,7 @@ type Site struct {
 	AgentID   string            `json:"agentId"`   // 归属哪台站点机
 	Enabled   bool              `json:"enabled"`
 	Headers   map[string]string `json:"headers,omitempty"`  // 预留：附加请求头
+	CSP       string            `json:"csp,omitempty"`      // 站点级 CSP，只作用于 HTML；空=不下发
 	Reserved  *Reserved         `json:"reserved,omitempty"` // 预留：M1+ 的改写规则
 }
 
@@ -302,6 +303,26 @@ func ValidateRange(list []Site, portMin, portMax int) error {
 		if it.EntryPath != "" && !strings.HasPrefix(it.EntryPath, "/") {
 			return fmt.Errorf("%s: entryPath 必须以 / 开头", where)
 		}
+		if err := ValidateCSP(it.CSP); err != nil {
+			return fmt.Errorf("%s: %v", where, err)
+		}
+	}
+	return nil
+}
+
+// maxCSPLen 限制策略长度：够写一整套策略，又不至于被塞进整段垃圾。
+const maxCSPLen = 4096
+
+// ValidateCSP 校验站点级 CSP：不能带换行（否则就是响应头注入），并有长度上限。
+func ValidateCSP(v string) error {
+	if v == "" {
+		return nil
+	}
+	if len(v) > maxCSPLen {
+		return fmt.Errorf("csp 太长（上限 %d 字节）", maxCSPLen)
+	}
+	if strings.ContainsAny(v, "\r\n") {
+		return fmt.Errorf("csp 不能包含换行")
 	}
 	return nil
 }

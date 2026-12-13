@@ -3,6 +3,7 @@ package sites
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -22,6 +23,8 @@ func TestValidate(t *testing.T) {
 		{"target 无端口", Site{Slug: "demo", Name: "x", Target: "192.168.1.10", LocalPort: 20011}},
 		{"entryPath 不是绝对路径", Site{Slug: "demo", Name: "x", Target: "a:1", LocalPort: 20011, EntryPath: "index.html"}},
 		{"名称为空", Site{Slug: "demo", Name: "  ", Target: "a:1", LocalPort: 20011}},
+		{"CSP 带换行（响应头注入）", Site{Slug: "demo", Name: "x", Target: "a:1", LocalPort: 20011, CSP: "img-src 'self'\r\nX-Evil: 1"}},
+		{"CSP 超长", Site{Slug: "demo", Name: "x", Target: "a:1", LocalPort: 20011, CSP: strings.Repeat("a", maxCSPLen+1)}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -41,6 +44,15 @@ func TestValidateDuplicates(t *testing.T) {
 	c := Site{Slug: "c", Name: "c", Target: "h:3", LocalPort: 20011}
 	if err := Validate([]Site{a, c}); err == nil {
 		t.Fatal("重复端口未被拒绝")
+	}
+}
+
+// 合法的 CSP 不能被拒：老系统的策略字符串里大量单引号和分号。
+func TestValidateAcceptsCSP(t *testing.T) {
+	site := Site{Slug: "demo", Name: "x", Target: "192.168.1.10:8080", LocalPort: 20011,
+		CSP: "script-src 'self' 'unsafe-inline' 'unsafe-eval' http://localhost:8000; img-src 'self' data: blob:"}
+	if err := Validate([]Site{site}); err != nil {
+		t.Fatalf("合法 CSP 被拒绝: %v", err)
 	}
 }
 

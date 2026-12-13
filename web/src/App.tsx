@@ -8,6 +8,7 @@ type AdminRecord = {
   name: string;
   target: string;
   entryPath: string;
+  csp?: string;
   localPort: number;
   agentId: string;
   enabled: boolean;
@@ -93,6 +94,7 @@ export default function App() {
       name: rec?.name ?? site.name,
       target: rec?.target ?? '',
       entryPath: rec?.entryPath ?? '',
+      csp: rec?.csp ?? '',
     });
     setFormOpen(true);
   }
@@ -102,6 +104,7 @@ export default function App() {
       const patch: Partial<SiteInput> = {
         name: input.name,
         entryPath: input.entryPath,
+        csp: input.csp,
       };
       if (input.target && input.target !== editing.target) patch.target = input.target;
       await api.updateSite(editing.slug, patch);

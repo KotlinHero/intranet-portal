@@ -52,6 +52,8 @@ export type SiteInput = {
   name: string;
   target: string;
   entryPath?: string;
+  // 站点级 CSP：只作用于 HTML 响应，留空=不下发。
+  csp?: string;
   agentId?: string;
   enabled?: boolean;
 };

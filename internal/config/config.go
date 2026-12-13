@@ -21,62 +21,66 @@ const (
 
 // Config 是 portal 的全部运行参数。
 type Config struct {
-	Listen             string        // 例如 127.0.0.1:9000 —— 默认只绑回环
-	DataDir            string        // sites.json 所在目录
-	BaseDomain         string        // example.com
-	PortalHost         string        // intranet.example.com
-	PublicScheme       string        // https
-	PublicPort         int           // 对外端口；0 表示用协议默认（https:443 / http:80）
-	LogLevel           string        // debug | info | warn | error
-	AdminToken         string        // 管理接口令牌；为空则管理接口禁用
-	AgentToken         string        // agent 接口令牌；为空则 agent 接口禁用
-	UplinkUser         string        // ssh 上行账号（A 上的 tunnel 用户）
-	UplinkHost         string        // A 的公网地址
-	UplinkPort         int           // A 的 ssh 端口
-	UplinkHostKeys     []string      // A 的 SSH host key（下发给 agent 写 known_hosts）
-	AuthorizedKeysPath string        // portal 直接维护的 authorized_keys 路径；空则不同步
-	AgentDistDir       string        // agent 二进制目录（自动更新用）
-	AgentUpdateMode    string        // auto | hold
-	AgentMinSupported  string        // 低于该版本的 agent 必须更新（仅提示）
-	AuthPassword       string        // PORTAL_PASSWORD；空则登录保护不启用
-	AuthSessionSecret  string        // SESSION_SECRET；空则由密码派生会话密钥
-	AuthSessionTTL     time.Duration // AUTH_SESSION_TTL，默认 168h
-	AuthCookieDomain   string        // AUTH_COOKIE_DOMAIN；空则用 ".<BaseDomain>"
-	StaticCacheTTL     time.Duration // STATIC_CACHE_TTL；站点静态资源缓存时长，0=关闭（默认 30m）
-	PortMin            int           // 站点端口分配区间下界
-	PortMax            int           // 站点端口分配区间上界
-	Healthcheck        bool          // -healthcheck：自检后退出（给 distroless 的 HEALTHCHECK 用）
-	ShowVersion        bool
-	Version            string
+	Listen                  string        // 例如 127.0.0.1:9000 —— 默认只绑回环
+	DataDir                 string        // sites.json 所在目录
+	BaseDomain              string        // example.com
+	PortalHost              string        // intranet.example.com
+	PublicScheme            string        // https
+	PublicPort              int           // 对外端口；0 表示用协议默认（https:443 / http:80）
+	LogLevel                string        // debug | info | warn | error
+	AdminToken              string        // 管理接口令牌；为空则管理接口禁用
+	AgentToken              string        // agent 接口令牌；为空则 agent 接口禁用
+	UplinkUser              string        // ssh 上行账号（A 上的 tunnel 用户）
+	UplinkHost              string        // A 的公网地址
+	UplinkPort              int           // A 的 ssh 端口
+	UplinkHostKeys          []string      // A 的 SSH host key（下发给 agent 写 known_hosts）
+	AuthorizedKeysPath      string        // portal 直接维护的 authorized_keys 路径；空则不同步
+	AgentDistDir            string        // agent 二进制目录（自动更新用）
+	AgentUpdateMode         string        // auto | hold
+	AgentMinSupported       string        // 低于该版本的 agent 必须更新（仅提示）
+	AuthPassword            string        // PORTAL_PASSWORD；空则登录保护不启用
+	AuthSessionSecret       string        // SESSION_SECRET；空则由密码派生会话密钥
+	AuthSessionTTL          time.Duration // AUTH_SESSION_TTL，默认 168h
+	AuthCookieDomain        string        // AUTH_COOKIE_DOMAIN；空则用 ".<BaseDomain>"
+	StaticCacheTTL          time.Duration // STATIC_CACHE_TTL；站点静态资源缓存时长，0=关闭（默认 30m）
+	StaticCacheImmutableTTL time.Duration // STATIC_CACHE_IMMUTABLE_TTL；内容哈希 URL 的缓存时长（默认 168h，0=跟随上一条）
+	BrotliEnabled           bool          // COMPRESS_BROTLI；客户端支持 br 时优先用 brotli（默认开）
+	PortMin                 int           // 站点端口分配区间下界
+	PortMax                 int           // 站点端口分配区间上界
+	Healthcheck             bool          // -healthcheck：自检后退出（给 distroless 的 HEALTHCHECK 用）
+	ShowVersion             bool
+	Version                 string
 }
 
 // Load 解析环境变量 + 命令行。返回的 Config 已完成默认值与校验。
 func Load(args []string, version string) (*Config, error) {
 	c := &Config{
-		Listen:             env("LISTEN", "127.0.0.1:9000"),
-		DataDir:            env("DATA_DIR", "./data"),
-		BaseDomain:         env("BASE_DOMAIN", "example.com"),
-		PortalHost:         env("PORTAL_HOST", "intranet.example.com"),
-		PublicScheme:       env("PUBLIC_SCHEME", "https"),
-		PublicPort:         envInt("PUBLIC_PORT", 0),
-		LogLevel:           env("LOG_LEVEL", "info"),
-		AdminToken:         env("ADMIN_TOKEN", ""),
-		AgentToken:         env("AGENT_TOKEN", ""),
-		UplinkUser:         env("UPLINK_USER", "tunnel"),
-		UplinkHost:         env("UPLINK_HOST", ""),
-		UplinkPort:         envInt("UPLINK_PORT", 22),
-		AuthorizedKeysPath: env("AUTHORIZED_KEYS_PATH", ""),
-		AgentDistDir:       env("AGENT_DIST_DIR", ""),
-		AgentUpdateMode:    strings.ToLower(env("AGENT_UPDATE_MODE", "auto")),
-		AgentMinSupported:  env("AGENT_MIN_SUPPORTED", ""),
-		AuthPassword:       env("PORTAL_PASSWORD", ""),
-		AuthSessionSecret:  env("SESSION_SECRET", ""),
-		AuthSessionTTL:     7 * 24 * time.Hour,
-		AuthCookieDomain:   env("AUTH_COOKIE_DOMAIN", ""),
-		StaticCacheTTL:     30 * time.Minute,
-		PortMin:            envInt("PORT_MIN", sitesMinPort),
-		PortMax:            envInt("PORT_MAX", sitesMaxPort),
-		Version:            version,
+		Listen:                  env("LISTEN", "127.0.0.1:9000"),
+		DataDir:                 env("DATA_DIR", "./data"),
+		BaseDomain:              env("BASE_DOMAIN", "example.com"),
+		PortalHost:              env("PORTAL_HOST", "intranet.example.com"),
+		PublicScheme:            env("PUBLIC_SCHEME", "https"),
+		PublicPort:              envInt("PUBLIC_PORT", 0),
+		LogLevel:                env("LOG_LEVEL", "info"),
+		AdminToken:              env("ADMIN_TOKEN", ""),
+		AgentToken:              env("AGENT_TOKEN", ""),
+		UplinkUser:              env("UPLINK_USER", "tunnel"),
+		UplinkHost:              env("UPLINK_HOST", ""),
+		UplinkPort:              envInt("UPLINK_PORT", 22),
+		AuthorizedKeysPath:      env("AUTHORIZED_KEYS_PATH", ""),
+		AgentDistDir:            env("AGENT_DIST_DIR", ""),
+		AgentUpdateMode:         strings.ToLower(env("AGENT_UPDATE_MODE", "auto")),
+		AgentMinSupported:       env("AGENT_MIN_SUPPORTED", ""),
+		AuthPassword:            env("PORTAL_PASSWORD", ""),
+		AuthSessionSecret:       env("SESSION_SECRET", ""),
+		AuthSessionTTL:          7 * 24 * time.Hour,
+		AuthCookieDomain:        env("AUTH_COOKIE_DOMAIN", ""),
+		StaticCacheTTL:          30 * time.Minute,
+		StaticCacheImmutableTTL: 7 * 24 * time.Hour,
+		BrotliEnabled:           env("COMPRESS_BROTLI", "1") != "0",
+		PortMin:                 envInt("PORT_MIN", sitesMinPort),
+		PortMax:                 envInt("PORT_MAX", sitesMaxPort),
+		Version:                 version,
 	}
 
 	fs := flag.NewFlagSet("portal", flag.ContinueOnError)
@@ -134,6 +138,17 @@ func Load(args []string, version string) (*Config, error) {
 			return nil, fmt.Errorf("STATIC_CACHE_TTL 不合法: %q（示例：30m、10m、0）", v)
 		}
 		c.StaticCacheTTL = d
+	}
+	if v := env("STATIC_CACHE_IMMUTABLE_TTL", ""); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 {
+			return nil, fmt.Errorf("STATIC_CACHE_IMMUTABLE_TTL 不合法: %q（示例：168h、24h、0=跟随 STATIC_CACHE_TTL）", v)
+		}
+		c.StaticCacheImmutableTTL = d
+	}
+	// 0 表示「不单独延长」，跟默认 TTL 走；否则内容哈希资源会比默认更久。
+	if c.StaticCacheImmutableTTL <= 0 {
+		c.StaticCacheImmutableTTL = c.StaticCacheTTL
 	}
 	c.AuthCookieDomain = strings.TrimSpace(c.AuthCookieDomain)
 	if c.AgentDistDir == "" {

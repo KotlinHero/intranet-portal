@@ -40,6 +40,9 @@ type Handler struct {
 
 	// static 是站点静态资源的进程内缓存（见 cache.go）。TTL 为 0 时是 nil，完全不启用。
 	static *staticCache
+
+	// brotli 表示客户端接受 br 时优先用 brotli（COMPRESS_BROTLI=0 关闭）。
+	brotli bool
 }
 
 // New 构造 Handler。
@@ -50,7 +53,8 @@ func New(cfg *config.Config, store *sites.Store, log *slog.Logger, portal http.H
 		log:     log,
 		portal:  portal,
 		proxies: map[string]*httputil.ReverseProxy{},
-		static:  newStaticCache(cfg.StaticCacheTTL, 0, 0),
+		static:  newStaticCache(cfg.StaticCacheTTL, cfg.StaticCacheImmutableTTL, 0, 0),
+		brotli:  cfg.BrotliEnabled,
 	}
 }
 
@@ -194,6 +198,8 @@ func (h *Handler) serveSite(w http.ResponseWriter, r *http.Request, host, slug s
 
 	// 热门静态资源直接回，不再过隧道（隧道带宽只有几十 KB/s）。
 	uri := r.URL.RequestURI()
+	// 内容哈希 URL 用长 TTL：这类资源内容一变 URL 就变，没必要每 30 分钟回隧道重下。
+	cacheTTL := h.cacheTTLFor(r)
 	// 只有 GET/HEAD 能命中缓存；Range 请求也必须原样转发 —— 缓存里是整份内容，
 	// 拿它去回 200 会破坏断点续传。
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Header.Get("Range") == "" {
@@ -204,14 +210,25 @@ func (h *Handler) serveSite(w http.ResponseWriter, r *http.Request, host, slug s
 		}
 	}
 
-	r = h.withCapture(r)
+	r = h.withCapture(r, cacheTTL)
 	cap, _ := r.Context().Value(captureKey{}).(*responseCapture)
 	defer func() { h.finishCapture(cap, slug, uri) }()
 
-	// 上游可能把 .js 当 application/octet-stream 发（不压缩），门户侧兜底 gzip。
-	cw := newCompressWriter(w, r)
+	// 上游可能把 .js 当 application/octet-stream 发（不压缩），门户侧兜底压缩。
+	cw := newCompressWriter(w, r, h.brotli)
 	defer cw.Close()
 	h.proxyFor(site).ServeHTTP(cw, r)
+}
+
+// cacheTTLFor 决定这个请求的缓存时长：内容哈希资源用长 TTL，其余用默认 TTL。
+func (h *Handler) cacheTTLFor(r *http.Request) time.Duration {
+	if h.static == nil {
+		return 0
+	}
+	if immutableURL(r.URL.Path, r.URL.RawQuery) {
+		return h.static.immutableTTL
+	}
+	return h.static.ttl
 }
 
 // proxyFor 按 (slug, localPort) 缓存 ReverseProxy，避免每请求重建。
@@ -269,6 +286,10 @@ func (h *Handler) build(site sites.Site) *httputil.ReverseProxy {
 			// 端口跟着本次请求走（直连 8443 时 Host 带端口，经 CF 时不带）。
 			publicAuthority := h.cfg.PublicAuthority(res.Request.Host, publicHost)
 			rewriteLocation(res.Header, upstream.Host, publicHost, publicAuthority, scheme)
+			// 站点级 CSP：把页面里硬编码的内网绝对地址在发出前就拦掉。
+			// 访问者不在那个网段时，这类请求会一直等到 TCP 超时（实测 20 秒），
+			// 同步 <script> 还会阻塞解析，整页白屏。
+			applySiteCSP(res, site.CSP)
 			h.captureResponse(res)
 			return nil
 		},

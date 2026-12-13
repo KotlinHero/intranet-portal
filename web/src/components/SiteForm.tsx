@@ -7,6 +7,7 @@ export type EditTarget = {
   name: string;
   target: string;
   entryPath: string;
+  csp?: string;
 };
 
 type Props = {
@@ -21,6 +22,7 @@ export default function SiteForm({ editing, onSubmit, onCancel }: Props) {
   const [name, setName] = useState(editing?.name ?? '');
   const [target, setTarget] = useState(editing?.target ?? '');
   const [entryPath, setEntryPath] = useState(editing?.entryPath ?? '');
+  const [csp, setCsp] = useState(editing?.csp ?? '');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
 
@@ -29,7 +31,7 @@ export default function SiteForm({ editing, onSubmit, onCancel }: Props) {
     setBusy(true);
     setErr('');
     try {
-      await onSubmit({ slug, name, target, entryPath });
+      await onSubmit({ slug, name, target, entryPath, csp });
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -83,6 +85,20 @@ export default function SiteForm({ editing, onSubmit, onCancel }: Props) {
           placeholder="/demo/index.html"
         />
         <small>点卡片直接落到这里；留空则访问站点根路径</small>
+      </label>
+
+      <label>
+        内容安全策略（CSP）
+        <textarea
+          value={csp}
+          onChange={(e) => setCsp(e.target.value)}
+          placeholder="script-src 'self' 'unsafe-inline'; img-src 'self' data: blob:"
+          rows={3}
+        />
+        <small>
+          留空=不下发。用于拦掉页面里写死的内网绝对地址：访问者不在那个网段时，这类请求会挂到 TCP
+          超时（实测 20 秒级），同步脚本甚至会阻塞解析。需要保留的本机插件来源要在策略里显式放行。
+        </small>
       </label>
 
       {err ? <div className="form-err">{err}</div> : null}

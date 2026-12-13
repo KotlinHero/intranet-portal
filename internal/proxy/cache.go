@@ -65,15 +65,17 @@ type cacheEntry struct {
 	etag     string
 	expires  time.Time
 	lastUsed time.Time
+	maxAge   time.Duration // 命中时下发给浏览器的 max-age（内容哈希资源用长 TTL）
 }
 
 func (e *cacheEntry) size() int64 { return int64(len(e.body)) + 1024 }
 
 // staticCache 是门户内的静态资源缓存（进程内存，按 URI 键）。
 type staticCache struct {
-	ttl      time.Duration
-	maxEntry int64
-	maxTotal int64
+	ttl          time.Duration
+	immutableTTL time.Duration // 内容哈希 URL 用的长 TTL（见 immutable.go）
+	maxEntry     int64
+	maxTotal     int64
 
 	mu      sync.Mutex
 	entries map[string]*cacheEntry
@@ -81,9 +83,12 @@ type staticCache struct {
 	now     func() time.Time
 }
 
-func newStaticCache(ttl time.Duration, maxEntry, maxTotal int64) *staticCache {
+func newStaticCache(ttl, immutableTTL time.Duration, maxEntry, maxTotal int64) *staticCache {
 	if ttl <= 0 {
 		return nil
+	}
+	if immutableTTL <= 0 {
+		immutableTTL = ttl
 	}
 	if maxEntry <= 0 {
 		maxEntry = defaultCacheMaxEntry
@@ -92,11 +97,12 @@ func newStaticCache(ttl time.Duration, maxEntry, maxTotal int64) *staticCache {
 		maxTotal = defaultCacheMaxTotal
 	}
 	return &staticCache{
-		ttl:      ttl,
-		maxEntry: maxEntry,
-		maxTotal: maxTotal,
-		entries:  map[string]*cacheEntry{},
-		now:      time.Now,
+		ttl:          ttl,
+		immutableTTL: immutableTTL,
+		maxEntry:     maxEntry,
+		maxTotal:     maxTotal,
+		entries:      map[string]*cacheEntry{},
+		now:          time.Now,
 	}
 }
 
@@ -119,17 +125,21 @@ func (c *staticCache) get(key string) (*cacheEntry, bool) {
 	return e, true
 }
 
-func (c *staticCache) put(key string, header http.Header, body []byte) {
+func (c *staticCache) put(key string, header http.Header, body []byte, maxAge time.Duration) {
 	if c == nil || len(body) == 0 || int64(len(body)) > c.maxEntry {
 		return
+	}
+	if maxAge <= 0 {
+		maxAge = c.ttl
 	}
 	sum := sha256.Sum256(body)
 	ent := &cacheEntry{
 		header:   header.Clone(),
 		body:     append([]byte(nil), body...),
 		etag:     `"` + hex.EncodeToString(sum[:8]) + `"`,
-		expires:  c.now().Add(c.ttl),
+		expires:  c.now().Add(maxAge),
 		lastUsed: c.now(),
+		maxAge:   maxAge,
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -203,6 +213,10 @@ func (h *Handler) serveFromCache(w http.ResponseWriter, r *http.Request, ent *ca
 	}
 	ttlSeconds := int(h.static.ttl / time.Second)
 	hdr.Set("ETag", ent.etag)
+	// 内容哈希资源存的是长 TTL；其余仍是默认 TTL。命中时按存下来的值下发。
+	if ent.maxAge > 0 {
+		ttlSeconds = int(ent.maxAge / time.Second)
+	}
 	hdr.Set("Cache-Control", fmt.Sprintf("private, max-age=%d", ttlSeconds))
 	hdr.Del("Pragma")
 	hdr.Del("Expires")
@@ -216,12 +230,11 @@ func (h *Handler) serveFromCache(w http.ResponseWriter, r *http.Request, ent *ca
 
 	body := ent.body
 	if enc == "" {
-		if gzOK && responseCompressible(r.URL.Path, hdr.Get("Content-Type")) {
-			if zb, err := gzipBytes(ent.body); err == nil {
-				body = zb
-				hdr.Set("Content-Encoding", "gzip")
-				addVary(hdr, "Accept-Encoding")
-			}
+		// 缓存里存的是上游原始字节，按客户端支持的编码现压（br 优先）。
+		if zb, zenc := compressForClient(r, ent.body, hdr.Get("Content-Type"), r.URL.Path, h.brotli); zb != nil {
+			body = zb
+			hdr.Set("Content-Encoding", zenc)
+			addVary(hdr, "Accept-Encoding")
 		}
 	} else {
 		addVary(hdr, "Accept-Encoding")
@@ -272,6 +285,9 @@ type captureKey struct{}
 type responseCapture struct {
 	limit int64
 
+	// maxAge 是这次请求该用的缓存时长（内容哈希资源更长），由 serveSite 决定。
+	maxAge time.Duration
+
 	mu       sync.Mutex
 	buf      bytes.Buffer
 	overflow bool
@@ -280,8 +296,8 @@ type responseCapture struct {
 	header http.Header // 命中条件满足时由 ModifyResponse 填
 }
 
-func newResponseCapture(limit int64) *responseCapture {
-	return &responseCapture{limit: limit}
+func newResponseCapture(limit int64, maxAge time.Duration) *responseCapture {
+	return &responseCapture{limit: limit, maxAge: maxAge}
 }
 
 func (c *responseCapture) write(p []byte) {
@@ -381,20 +397,24 @@ func (h *Handler) captureResponse(res *http.Response) {
 	res.Body = &captureBody{rc: res.Body, cap: cap}
 
 	// 上游普遍写 no-store/no-cache：不覆盖的话浏览器每次刷新都重下几百 KB。
-	res.Header.Set("Cache-Control", fmt.Sprintf("private, max-age=%d", int(h.static.ttl/time.Second)))
+	maxAge := cap.maxAge
+	if maxAge <= 0 {
+		maxAge = h.static.ttl
+	}
+	res.Header.Set("Cache-Control", fmt.Sprintf("private, max-age=%d", int(maxAge/time.Second)))
 	res.Header.Del("Pragma")
 	res.Header.Del("Expires")
 }
 
 // withCapture 在请求里挂一个抄写器（缓存关闭时不挂）。
-func (h *Handler) withCapture(r *http.Request) *http.Request {
+func (h *Handler) withCapture(r *http.Request, maxAge time.Duration) *http.Request {
 	if h.static == nil || r.Method != http.MethodGet {
 		return r
 	}
 	if r.Header.Get("Range") != "" {
 		return r
 	}
-	cap := newResponseCapture(h.static.maxEntry)
+	cap := newResponseCapture(h.static.maxEntry, maxAge)
 	return r.WithContext(context.WithValue(r.Context(), captureKey{}, cap))
 }
 
@@ -407,5 +427,5 @@ func (h *Handler) finishCapture(cap *responseCapture, slug, requestURI string) {
 	if !ok {
 		return
 	}
-	h.static.put(cacheKey(slug, requestURI), header, body)
+	h.static.put(cacheKey(slug, requestURI), header, body, cap.maxAge)
 }
