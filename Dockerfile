@@ -19,9 +19,13 @@ RUN npm run build          # vite outDir -> ../internal/webui/static
 
 FROM golang:${GO_VERSION}-alpine AS build
 WORKDIR /src
-# 目前只用标准库，没有 go.sum；用 go.* 通配，避免 BuildKit 在 go.sum 不存在时
-# 把 COPY 的空匹配当成错误。以后加依赖时记得把 go.sum 一起提交。
+# 用 go.* 通配，避免 BuildKit 在文件不存在（例如还没有 go.sum）时把 COPY 的空匹配当成错误。
 COPY go.* ./
+# 一旦有了第三方依赖，`go mod download` 就会真的走网络。A 在国内，默认的
+# proxy.golang.org 会 i/o timeout（2026-12-14 引入 brotli 那次部署就是这样失败并回滚的），
+# 所以默认固定走国内镜像；需要别的源时 `--build-arg GOPROXY=...` 覆盖即可。
+ARG GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
 RUN go mod download
 
 COPY . .

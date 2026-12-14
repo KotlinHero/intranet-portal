@@ -1,0 +1,10 @@
+fix(deploy): 构建阶段固定 GOPROXY，避免 A 上 go mod download 超时
+
+- #16 引入首个第三方依赖（brotli）后，A 上的 `RUN go mod download` 才真正走网络；
+  官方 golang 镜像默认 proxy.golang.org，在国内是 `dial tcp 142.251.33.209:443:
+  i/o timeout`，构建失败并自动回滚（ci 运行 49270523092），合并的改动因此没上线。
+- Dockerfile 固定 GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct，
+  需要换源时 --build-arg GOPROXY=... 覆盖；失败仍旧直接报错回滚，不静默降级。
+- go.mod 去掉 brotli 的 `// indirect`（它已经是直接依赖），go.sum 补上 brotli 自身
+  测试依赖 randomstring 的 h1 校验和 —— `go mod tidy` 的产物，省得下一个人再跑一遍。
+- AGENTS.md 的「坑」里记一条：以后加依赖不用再改这处，也知道为什么。

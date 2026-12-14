@@ -130,6 +130,10 @@ deploy/ci-setup-a.sh       A 侧一次性配置：deploy 用户 + 强制命令 +
   `data/agent_updates.json`（0600），2 小时超时，可取消，动作写审计。
 - **CI 的版本号只能是 `0.4.<run_number>` 或 tag**：`agentdist.CompareVersions` 只比前三段数字、
   后缀按字典序，`0.4.0-dev.9` 会被判成比 `0.4.0-dev.12` 新 → agent 永远不升级。
+- **出现第一个第三方依赖后，A 上的 `go mod download` 必须走国内 proxy**：官方镜像默认
+  `proxy.golang.org`，在 A 上是 `dial tcp ...: i/o timeout`（2026-12-14 引入 brotli 时部署失败并
+  自动回滚）。`Dockerfile` 里已固定 `GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct`，
+  需要换源时用 `--build-arg GOPROXY=...`；加依赖不用再动这处。
 
 ## 测试要求
 
