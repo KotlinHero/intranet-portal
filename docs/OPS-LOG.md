@@ -284,3 +284,46 @@ PR #10 合并后 CI 的「推送到 A」失败（`exit 255`），A 上日志只�
 
 遗留：22 仍对全网开放（`TODO #12`），根治要收窄安全组来源或换高位端口；
 在那之前 `MaxStartups` 只是让正常连接不再被爆破流挤掉。
+
+---
+
+## 2026-12-14：上线 #16（站点级 CSP / 长缓存 / brotli），补一次部署失败
+
+### 1. 合并与部署
+
+- PR #16 合并为 `19414c8`（CI 的 vet/test/前端产物一致性全绿）。
+- 合并后的自动部署**失败**：A 上 `RUN go mod download` 报
+  `Get "https://proxy.golang.org/.../@v/v1.1.1.mod": dial tcp ...: i/o timeout`。
+  原因：#16 引入首个第三方依赖（`github.com/andybalholm/brotli`），这一步第一次真的走网络，
+  而官方 golang 镜像默认的 proxy 在国内不通。部署脚本已自动回滚，线上当时仍是旧镜像。
+- 修复 PR #17（`80f391d`）：`Dockerfile` 固定
+  `GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct`（`--build-arg GOPROXY=` 可覆盖），
+  `go mod tidy` 去掉 `// indirect`。重跑部署成功：镜像 `3d40d1f2bef8`，容器 Recreate，
+  健康检查通过，回滚点保留为 `intranet-portal:rollback`。
+
+### 2. 站点级 CSP 上线（按站点开关，`internal/proxy/csp.go`）
+
+- `phis`（HIS）：未配 CSP 时登录页 DCL **22.0 s** / load **23.2 s**，元凶是同步脚本
+  `http://<内网>:9000/PASSTools/js/McLoader.js` 单条 20.8 s。配置后 DCL **2.8 s** /
+  load **5.4 s**，登录、主菜单、门诊诊疗面板正常；被拦掉的**只有**这一条脚本。
+- `jkgl`（健管）：3 条内网绝对地址（`192.168.2.77` 的 logo、`192.168.2.79:4420` 的 IM 头像与
+  SignalR negotiate）改为浏览器直接拦截，不再发起请求。
+- 两个站点用同一条策略（显式放行本机控件 `localhost:3000/8000/18000`），全文见 `docs/API.md`。
+- **回退**：`PATCH /api/admin/sites/{slug}` 发 `{"csp": ""}`，即时生效、无需重启。
+
+**待现场确认**：HIS 的打印/读卡/电子签名（`PASSTools` 控件被拦后是否仍可用）；健管的 IM 与
+头像（预期不可用，院内访问也一样）。
+
+### 3. 实测（2026-12-14，公网 → Caddy → 门户 → 隧道）
+
+| 场景 | 结果 |
+|---|---|
+| 体检 `cytj` 登录页 | 1.8 s / 512 KB（与 #15 基线一致） |
+| 健管 `jkgl` 登录页（冷 / 热） | 9.4 s / 3.2 MB → 0.4 s / 6 KB |
+| 健管 首页重载 | 1.3 s（内网地址被拦后不再挂 20 s） |
+| HIS `phis` 登录页（CSP 关 / 开） | DCL 22.0 s → 2.8 s；load 23.2 s → 5.4 s |
+| 缓存头 | `?v=<hash>` → `private, max-age=604800`；普通静态 → `max-age=1800`；`?v=1` 不误判 |
+
+结论：消掉 20 秒级挂起的是 **CSP**；缓存只让重复访问变快；门户侧 brotli 因 agent 侧已 gzip
+基本不再触发。剩余最大项是图片字节（健管 3.0 MB PNG、HIS 336 KB `bg@2x.png`）。
+

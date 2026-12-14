@@ -105,7 +105,8 @@ deploy/ci-setup-a.sh       A 侧一次性配置：deploy 用户 + 强制命令 +
   （`internal/proxy/compress.go`、`cache.go`）：上游没压的按扩展名兜底 gzip；静态资源
   进程内缓存 + 把上游的 `no-store` 改写成 `private,max-age`（`STATIC_CACHE_TTL`，默认 30m，0=关）；
   客户端支持 `br` 时用 brotli 代 gzip（`COMPRESS_BROTLI=0` 关），内容哈希 URL 用更长的
-  `STATIC_CACHE_IMMUTABLE_TTL`（默认 168h）。
+  `STATIC_CACHE_IMMUTABLE_TTL`（默认 168h）。**但 2026-12-14 实测：agent 侧先 gzip 之后，门户这一层
+  br 基本不再触发，别再按「再省 15–20%」做预算**；缓存那一层仍然有效（健管登录页热访 9.4 s → 0.4 s）。
   HTML 和 `Range` 请求不缓存。Caddy 的 `encode` 只压 `Caddy→浏览器` 那一段，对隧道没用。
   **2026-12-12 起，真正省隧道字节的压缩在站点机侧**（`intranet-agent/internal/compressproxy`，
   默认开）：B 上先把文本响应 gzip 再进 `ssh -R`，压缩比 2–5x；门户看到的已是
@@ -116,6 +117,9 @@ deploy/ci-setup-a.sh       A 侧一次性配置：deploy 用户 + 强制命令 +
   `<script>` 原样交给浏览器 —— 访问者不在那个网段就挂到 TCP 超时（实测 20 秒级，脚本还阻塞解析）。
   站点可以配 `csp`（`internal/proxy/csp.go`）让浏览器提前拦掉：只作用于 HTML、默认关闭、按站点开。
   **放行清单要显式写**（本机 C-Lodop 的 `http://localhost:8000/18000` 不能一起打死，否则打印失效）。
+  2026-12-14 已在 `phis`（HIS）和 `jkgl`（健管）开启：HIS 首屏 DCL 22.0 s → 2.8 s；代价是内网
+  地址上的功能（HIS 的 `PASSTools` 控件、健管的 IM/头像）在浏览器里直接消失，HIS 打印要现场复核。
+  策略全文与回退方式见 `docs/API.md`。
 - **`authorized_keys` 的属主/权限会让 sshd 直接拒绝认证**：portal 在容器里以 root 写这个文件，
   而宿主机 sshd 是以 `tunnel` 身份读的 —— root:root 0600 会让它报
   `Could not open user 'tunnel' authorized keys: Permission denied`，agent 那边只看到
