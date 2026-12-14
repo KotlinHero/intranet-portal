@@ -670,3 +670,30 @@ agent 侧没有"回滚"概念：上传的 exe 只有在门户 `/agent` 页面被
 **注意**：SSH 自身的 `-C` 压缩在 native 模式下走不通 —— `x/crypto/ssh` 的
 `supportedCompressions` 只有 `none`，即使 A 的 sshd 配了 `Compression yes` 也不会协商。
 所以压缩只能做在隧道之前，不能指望 `ssh -C`。
+
+### 2026-12-14 实测：三层里真正起作用的是哪一层
+
+在门户上用真实账号量了三个站点（公网 → Caddy → 门户 → 隧道）：
+
+| 场景 | 结果 | 说明 |
+|---|---|---|
+| 体检 `cytj` 登录页 | 1.8 s / 512 KB | 本来就快；最大项是 3 张登录背景 JPEG，压缩层帮不上 |
+| 健管 `jkgl` 登录页（冷） | 9.4 s / 3.2 MB | 3.0 MB 单张 PNG 占 8.3 s，**图片不过压缩层** |
+| 健管 登录页（热） | 0.4 s / 6 KB | 30 m 静态缓存 + `max-age` 改写生效 |
+| HIS `phis` 登录页（CSP 关） | DCL 22.0 s / load 23.2 s | 元凶是同步 `<script>` 指向 `http://<内网>:9000/PASSTools/js/McLoader.js`，单条 20.8 s |
+| HIS `phis` 登录页（CSP 开） | DCL 2.8 s / load 5.4 s | 浏览器在发出前就拦掉，解析不再被阻塞 |
+
+两条与上面描述有关的修正：
+
+1. **门户侧 brotli 现在基本空转**。agent 侧 `compressproxy` 上线后，站点文本响应到达门户时
+   已经带 `Content-Encoding: gzip`，`compressWriter` 按设计跳过、不再二次压缩。实测
+   `/cytj/sencha…jsc` 751 891 B → 210 924 B 是 **B 侧压的**；门户自己那份 br 只覆盖
+   「上游没压」的少数响应和门户静态资源。`COMPRESS_BROTLI` 留着无害，但别再按
+   「再省 15–20%」做预算。
+2. **CSP 是唯一能消掉 20 秒级挂起的机制**（压缩和缓存只影响字节数）。它的代价是
+   「内网绝对地址上的功能在浏览器里直接消失」：HIS 的 `PASSTools` 控件脚本、健管的 IM/头像。
+   放行清单必须显式列出本机控件端口（C-Lodop `8000`/`18000`，实测还有 `3000`），
+   否则打印会静默失效。策略样例见 `docs/API.md` 的「站点级 CSP」。
+
+剩余最大项是**图片字节**（健管 3.0 MB PNG、HIS 336 KB `bg@2x.png`），任何压缩层都不碰图片；
+要做只能加「门户侧图片重编码」（PNG→WebP/AVIF），属新功能。

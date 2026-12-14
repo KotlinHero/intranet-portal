@@ -190,6 +190,34 @@ img-src 'self' data: blob:; connect-src 'self'
 注意：只写你确定要约束的指令（没写 `default-src` 就不会限制脚本/样式）；本机插件、CDN 这类
 **需要保留**的外部来源必须显式放行，否则会表现为「功能静默失效」。
 
+#### 线上策略样例（2026-12-14，HIS / 健管）
+
+HIS 登录页原本要 22.0 s，元凶是一条**同步**脚本 `http://<内网>:9000/PASSTools/js/McLoader.js`
+（单条 20.8 s）。配上下面这条后 DCL 22.0 s → 2.8 s、load 23.2 s → 5.4 s，登录、主菜单、
+门诊诊疗面板都正常：
+
+```
+default-src 'self';
+script-src 'self' 'unsafe-inline' 'unsafe-eval' http://localhost:3000 http://localhost:8000 http://localhost:18000;
+style-src 'self' 'unsafe-inline';
+img-src 'self' data: blob: http://localhost:3000 http://localhost:8000 http://localhost:18000;
+font-src 'self' data:;
+connect-src 'self' http://localhost:3000 http://localhost:8000 http://localhost:18000;
+frame-src 'self' http://localhost:3000 http://localhost:8000 http://localhost:18000;
+base-uri 'self'
+```
+
+（实际下发是一条用 `; ` 连接的单行；CSP 里不能有换行，接口会以 400 拒绝。）
+
+- 写了 `default-src 'self'` 之后**没列出的指令都会回落到它**，所以 `img-src`/`connect-src`/
+  `frame-src` 要么显式放行，要么就接受被拦；只关心某一类时可以不写 `default-src`。
+- `'unsafe-inline'`/`'unsafe-eval'` 是 ExtJS 3 这类老前端的必需品，别省。
+- 放行 `localhost:3000/8000/18000` 是给本机控件（C-Lodop 打印、读卡/签名服务）留门；
+  控件没装时表现为连接拒绝（`responseStatus=0`），那不是 CSP 拦的。
+- 代价是「内网地址上的功能在浏览器里直接消失」：健管的 IM 头像/SignalR negotiate 就是这样
+  没的（院内访问也一样）。这类站点要么接受这个回退，要么不配，改走别的修法。
+- 回退：把 `csp` 置空（`PATCH {"csp": ""}`）即恢复原状，不用重启。
+
 审计：每次变更追加一行 JSONL 到 `data/audit.log`，`actor` 取
 `Cf-Access-Authenticated-User-Email`（取不到记 `unknown`）。
 
