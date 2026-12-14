@@ -22,6 +22,12 @@ import (
 // newCachingHandler 起一个假上游，把它登记成 demo.example.com 的站点。
 // ttl<=0 表示不启用静态缓存。
 func newCachingHandler(t *testing.T, ttl time.Duration, upstream http.HandlerFunc) (*Handler, *int32) {
+	return newCachingHandlerOpts(t, ttl, nil, upstream)
+}
+
+// newCachingHandlerOpts 与 newCachingHandler 相同，但允许测试改配置和站点字段
+// （例如打开 brotli、给站点挂 CSP）。
+func newCachingHandlerOpts(t *testing.T, ttl time.Duration, tweak func(*config.Config, *sites.Site), upstream http.HandlerFunc) (*Handler, *int32) {
 	t.Helper()
 	var hits int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,18 +49,23 @@ func newCachingHandler(t *testing.T, ttl time.Duration, upstream http.HandlerFun
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save([]sites.Site{{
-		Slug: "demo", Name: "Demo", Target: "192.168.1.10:8080", LocalPort: port, Enabled: true,
-	}}); err != nil {
-		t.Fatal(err)
-	}
-
+	site := sites.Site{Slug: "demo", Name: "Demo", Target: "192.168.1.10:8080", LocalPort: port, Enabled: true}
 	cfg := &config.Config{
 		PortalHost:     "intranet.example.com",
 		BaseDomain:     "example.com",
 		PublicScheme:   "https",
 		StaticCacheTTL: ttl,
 	}
+	if ttl > 0 {
+		cfg.StaticCacheImmutableTTL = 24 * time.Hour
+	}
+	if tweak != nil {
+		tweak(cfg, &site)
+	}
+	if err := store.Save([]sites.Site{site}); err != nil {
+		t.Fatal(err)
+	}
+
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return New(cfg, store, log, http.NotFoundHandler()), &hits
 }
@@ -245,10 +256,10 @@ func TestSiteCacheFallsBackForNonGzipClient(t *testing.T) {
 }
 
 func TestStaticCacheTTLExpires(t *testing.T) {
-	c := newStaticCache(time.Minute, 1024, 4096)
+	c := newStaticCache(time.Minute, 10*time.Minute, 1024, 4096)
 	now := time.Now()
 	c.now = func() time.Time { return now }
-	c.put("demo|/a.js", http.Header{}, []byte("body"))
+	c.put("demo|/a.js", http.Header{}, []byte("body"), 0)
 	if _, ok := c.get("demo|/a.js"); !ok {
 		t.Fatal("刚写入应命中")
 	}
@@ -257,7 +268,7 @@ func TestStaticCacheTTLExpires(t *testing.T) {
 		t.Fatal("过期后不该命中")
 	}
 
-	c.put("demo|/big.js", http.Header{}, bytes.Repeat([]byte("x"), 2000))
+	c.put("demo|/big.js", http.Header{}, bytes.Repeat([]byte("x"), 2000), 0)
 	if c.len() != 0 {
 		t.Fatalf("超过 maxEntry 的响应不该进缓存，实际 %d 条", c.len())
 	}

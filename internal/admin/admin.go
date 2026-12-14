@@ -139,6 +139,7 @@ type createReq struct {
 	Name      string `json:"name"`
 	Target    string `json:"target"`
 	EntryPath string `json:"entryPath"`
+	CSP       string `json:"csp"` // 站点级 CSP；空=不下发
 	AgentID   string `json:"agentId"`
 	Enabled   *bool  `json:"enabled"`
 	LocalPort int    `json:"localPort"` // 0 = 自动分配
@@ -155,6 +156,7 @@ func (c *Controller) handleCreate(w http.ResponseWriter, r *http.Request) {
 	req.Name = strings.TrimSpace(req.Name)
 	req.Target = strings.TrimSpace(req.Target)
 	req.EntryPath = strings.TrimSpace(req.EntryPath)
+	req.CSP = strings.TrimSpace(req.CSP)
 	req.AgentID = strings.TrimSpace(req.AgentID)
 
 	enabled := true
@@ -179,7 +181,7 @@ func (c *Controller) handleCreate(w http.ResponseWriter, r *http.Request) {
 		next := append(current,
 			sites.Site{
 				Slug: req.Slug, Name: req.Name, Target: req.Target, EntryPath: req.EntryPath,
-				LocalPort: port, AgentID: req.AgentID, Enabled: enabled,
+				CSP: req.CSP, LocalPort: port, AgentID: req.AgentID, Enabled: enabled,
 			},
 		)
 		return next, nil
@@ -201,6 +203,7 @@ type patchReq struct {
 	Name      *string `json:"name"`
 	Target    *string `json:"target"`
 	EntryPath *string `json:"entryPath"`
+	CSP       *string `json:"csp"`
 	AgentID   *string `json:"agentId"`
 	Enabled   *bool   `json:"enabled"`
 }
@@ -229,6 +232,9 @@ func (c *Controller) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 			if req.EntryPath != nil {
 				current[i].EntryPath = strings.TrimSpace(*req.EntryPath)
+			}
+			if req.CSP != nil {
+				current[i].CSP = strings.TrimSpace(*req.CSP)
 			}
 			if req.AgentID != nil {
 				current[i].AgentID = strings.TrimSpace(*req.AgentID)

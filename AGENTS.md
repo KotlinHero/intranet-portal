@@ -103,13 +103,19 @@ deploy/ci-setup-a.sh       A 侧一次性配置：deploy 用户 + 强制命令 +
   重传/乱序很高）。而医院老系统把 `ext-all.js` 按 `application/octet-stream` 发出去，
   Tomcat 的压缩白名单里没有它 —— 717 KB 原样过隧道要 20 秒。所以门户侧加了两层
   （`internal/proxy/compress.go`、`cache.go`）：上游没压的按扩展名兜底 gzip；静态资源
-  进程内缓存 + 把上游的 `no-store` 改写成 `private,max-age`（`STATIC_CACHE_TTL`，默认 30m，0=关）。
+  进程内缓存 + 把上游的 `no-store` 改写成 `private,max-age`（`STATIC_CACHE_TTL`，默认 30m，0=关）；
+  客户端支持 `br` 时用 brotli 代 gzip（`COMPRESS_BROTLI=0` 关），内容哈希 URL 用更长的
+  `STATIC_CACHE_IMMUTABLE_TTL`（默认 168h）。
   HTML 和 `Range` 请求不缓存。Caddy 的 `encode` 只压 `Caddy→浏览器` 那一段，对隧道没用。
   **2026-12-12 起，真正省隧道字节的压缩在站点机侧**（`intranet-agent/internal/compressproxy`，
   默认开）：B 上先把文本响应 gzip 再进 `ssh -R`，压缩比 2–5x；门户看到的已是
   `Content-Encoding: gzip`，`compressWriter` 会跳过、`cache.go` 照常缓存这种响应。
   门户这两层仍然有用（A→浏览器、第二次访问），别删；也不要改成"解压后再压"。
   改这两块必须跑 `go test ./internal/proxy/`（压缩/缓存/304 都有用例）。
+- **老系统会把内网地址写进正文**：门户只改写 `Location`，页面里的 `http://192.168.x` / 同步
+  `<script>` 原样交给浏览器 —— 访问者不在那个网段就挂到 TCP 超时（实测 20 秒级，脚本还阻塞解析）。
+  站点可以配 `csp`（`internal/proxy/csp.go`）让浏览器提前拦掉：只作用于 HTML、默认关闭、按站点开。
+  **放行清单要显式写**（本机 C-Lodop 的 `http://localhost:8000/18000` 不能一起打死，否则打印失效）。
 - **`authorized_keys` 的属主/权限会让 sshd 直接拒绝认证**：portal 在容器里以 root 写这个文件，
   而宿主机 sshd 是以 `tunnel` 身份读的 —— root:root 0600 会让它报
   `Could not open user 'tunnel' authorized keys: Permission denied`，agent 那边只看到

@@ -138,7 +138,7 @@ agentId=a1b2c3d4&action=update|cancel
 | `GET` | `/api/admin/session` | 校验凭据；返回 `revision` 与当前操作者。网页用它判断"我能不能改站点" |
 | `GET` | `/api/admin/sites` | **完整**记录（含 `target`/`localPort`），供编辑表单预填 |
 | `POST` | `/api/admin/sites` | 新增站点 |
-| `PATCH` | `/api/admin/sites/{slug}` | 改 name/target/entryPath/agentId/enabled（**slug 不可改**） |
+| `PATCH` | `/api/admin/sites/{slug}` | 改 name/target/entryPath/csp/agentId/enabled（**slug 不可改**） |
 | `DELETE` | `/api/admin/sites/{slug}` | 删除站点 |
 | `GET` | `/api/admin/audit?limit=100` | 最近的变更记录（JSONL 尾部） |
 
@@ -150,7 +150,8 @@ X-Admin-Token: ******
 Content-Type: application/json
 
 { "slug": "demo", "name": "某内网业务系统",
-  "target": "192.168.1.10:8080", "entryPath": "/demo/index.html" }
+  "target": "192.168.1.10:8080", "entryPath": "/demo/index.html",
+  "csp": "script-src 'self' 'unsafe-inline' http://localhost:18000; img-src 'self' data: blob:" }
 ```
 
 ```json
@@ -166,7 +167,28 @@ Content-Type: application/json
 - `target`：只允许内网地址（RFC1918 / CGNAT / IPv6 ULA）；拒绝回环、链路本地（含
   `169.254.169.254` 元数据地址）、组播、公网地址、`localhost`；
 - `localPort`：缺省自动从 20000 起挑第一个空闲端口；也可显式指定（必须在区间内且不冲突）；
+ - `csp`：站点级 `Content-Security-Policy`，只作用于该站点的 **HTML** 响应；不能含换行（头注入），
+   长度上限 4096 字节；留空=不下发（默认关闭）。
 - 每次写操作 `revision` +1 —— M2 的 agent 用它做长轮询比对。
+
+### 站点级 CSP（`csp`）
+
+老系统常把内网服务器写成绝对 URL（图片、同步 `<script>`、SignalR 协商地址）。门户只改写
+`Location`，正文原样交给浏览器 —— 访问者不在那个网段时会一直等到 TCP 超时（实测 20 秒级），
+挂在同步脚本上时还会阻塞解析、整页白屏。
+
+`csp` 让门户给该站点的 HTML 响应**追加**一条 `Content-Security-Policy`，在请求发出前就拦掉。
+用追加而不是覆盖：多条 CSP 浏览器取交集，上游自己下发的策略不受影响。
+
+示例（老 ExtJS 系统 + 本机 C-Lodop 打印插件）：
+
+```
+script-src 'self' 'unsafe-inline' 'unsafe-eval' http://localhost:8000 http://localhost:18000;
+img-src 'self' data: blob:; connect-src 'self'
+```
+
+注意：只写你确定要约束的指令（没写 `default-src` 就不会限制脚本/样式）；本机插件、CDN 这类
+**需要保留**的外部来源必须显式放行，否则会表现为「功能静默失效」。
 
 审计：每次变更追加一行 JSONL 到 `data/audit.log`，`actor` 取
 `Cf-Access-Authenticated-User-Email`（取不到记 `unknown`）。
